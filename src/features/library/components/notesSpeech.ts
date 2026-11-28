@@ -179,14 +179,14 @@ export function formulaToWords(latex: string): string | null {
       if (left === '1' && right === '2') return 'one half';
       if (left === '1' && right === '3') return 'one third';
       if (left === '1' && right === '4') return 'one quarter';
-      return `${left} over ${right}`;
+      return ` ${left} over ${right} `;
     });
     if (s === before) break;
   }
 
   s = s.replace(/\\sqrt\s*\{([^{}]*)\}/g, (match, inner: string) => {
     const words = wordsOfPlain(inner);
-    return words === null ? match : `square root of ${words}`;
+    return words === null ? match : ` square root of ${words} `;
   });
   // The plain character form a note may paste instead of \sqrt.
   s = s.replace(/√\s*\(([^()]*)\)/g, (match, inner: string) => {
@@ -195,10 +195,10 @@ export function formulaToWords(latex: string): string | null {
   });
   s = s.replace(/√\s*([A-Za-z0-9])/g, (match, inner: string) => `square root of ${inner}`);
 
-  s = s.replace(/\\ddot\s*\{([^{}]*)\}/g, (match, inner: string) => `${plain(inner)} double dot`);
-  s = s.replace(/\\dot\s*\{([^{}]*)\}/g, (match, inner: string) => `${plain(inner)} dot`);
-  s = s.replace(/\\hat\s*\{([^{}]*)\}/g, (match, inner: string) => `${plain(inner)} hat`);
-  s = s.replace(/\\(?:bar|overline)\s*\{([^{}]*)\}/g, (match, inner: string) => `${plain(inner)} bar`);
+  s = s.replace(/\\ddot\s*\{([^{}]*)\}/g, (match, inner: string) => ` ${plain(inner)} double dot `);
+  s = s.replace(/\\dot\s*\{([^{}]*)\}/g, (match, inner: string) => ` ${plain(inner)} dot `);
+  s = s.replace(/\\hat\s*\{([^{}]*)\}/g, (match, inner: string) => ` ${plain(inner)} hat `);
+  s = s.replace(/\\(?:bar|overline)\s*\{([^{}]*)\}/g, (match, inner: string) => ` ${plain(inner)} bar `);
   s = s.replace(/\\(?:text|mathrm|mathit|operatorname)\s*\{([^{}]*)\}/g, (_match, inner: string) => ` ${inner} `);
 
   // Operators written as commands.
@@ -217,8 +217,8 @@ export function formulaToWords(latex: string): string | null {
   // No \b here: in `\omega_n` the boundary between "a" and "_" is not a word
   // boundary, so a \b-anchored pattern would leave the whole command in place.
   s = s.replace(/\\([A-Za-z]+)/g, (match, name: string) => {
-    if (GREEK[name]) return GREEK[name];
-    if (FUNCTION_WORDS[name]) return FUNCTION_WORDS[name];
+    if (GREEK[name]) return ` ${GREEK[name]} `;
+    if (FUNCTION_WORDS[name]) return ` ${FUNCTION_WORDS[name]} `;
     return match; // left in place, and the leftover check below rejects it
   });
 
