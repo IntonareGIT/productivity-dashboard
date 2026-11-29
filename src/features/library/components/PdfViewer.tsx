@@ -8,6 +8,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useZoomAnchor, advanceGestureScale, normalizeWheelDelta, pinchSensitivityFor, useTouchZoomHandlers, VIEWER_TOUCH_ACTION } from '../useZoomAnchor';
 import { PdfTextLayer } from './PdfTextLayer';
+import { PdfLinkLayer } from './PdfLinkLayer';
 import { PdfSnippetLayer } from './PdfSnippetLayer';
 import { Scissors } from 'lucide-react';
 
@@ -338,6 +339,31 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     }),
     [],
   );
+
+  /**
+   * Resolve a link annotation's internal destination to a 1-based page number,
+   * for the link layer's in-document jumps.
+   *
+   * A destination arrives as either a NAME (looked up in the document's name
+   * table, which is why the document proxy is needed here) or an explicit
+   * array whose first element is the target page's reference. Very old PDFs
+   * use a bare page index instead of a reference; both resolve to the same
+   * 0-based index that the viewer's 1-based page numbers wrap.
+   */
+  const resolveDestPage = useCallback(async (dest: unknown): Promise<number | null> => {
+    const doc = docRef.current;
+    if (!doc || dest == null) return null;
+    try {
+      const resolved = typeof dest === 'string' ? await doc.getDestination(dest) : dest;
+      if (!Array.isArray(resolved) || resolved.length === 0) return null;
+      const ref = resolved[0];
+      if (typeof ref === 'number') return ref + 1;
+      return (await doc.getPageIndex(ref as { num: number; gen: number })) + 1;
+    } catch {
+      // A destination that names nothing the document knows is a dead link.
+      return null;
+    }
+  }, []);
 
   /**
    * Copy a cropped snippet to the clipboard.
@@ -1518,6 +1544,17 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   }, []);
 
+  /**
+   * Follow an in-document link: same move as the page input — scroll the
+   * target page into view and make it the current page, clamped to the page
+   * range so a destination past the last page cannot scroll into the void.
+   */
+  const goToLinkedPage = useCallback((n: number) => {
+    const target = Math.min(Math.max(1, n), pageCount || 1);
+    scrollPageIntoView(target);
+    goToPage(target);
+  }, [pageCount, scrollPageIntoView, goToPage]);
+
   // Deferred resume scroll: wait until the target page exists in the DOM and has
   // a measured size, then scroll it into view and align to its real offset.
   useEffect(() => {
@@ -1899,6 +1936,22 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
                       rotation={rotation}
                       generation={textLayerGen}
                       snippetOn={snippetOn && n === snippetPage}
+                    />
+                    {/* The link layer sits ABOVE the text layer, so where a link
+                          and its caption overlap the click reaches the link.
+                          Everywhere else its box takes no pointer events and
+                          text selection is untouched. It shares the text
+                          layer's triggers: the same viewport and the same
+                          generation bump, since a link box is only valid for
+                          the geometry it was placed against. */}
+                    <PdfLinkLayer
+                      page={pageProxies.current.get(n) ?? null}
+                      viewport={pageViewports.current.get(n) ?? null}
+                      rotation={rotation}
+                      generation={textLayerGen}
+                      snippetOn={snippetOn && n === snippetPage}
+                      resolveDestPage={resolveDestPage}
+                      onGoToPage={goToLinkedPage}
                     />
                     {snippetOn && n === snippetPage && (
                       <PdfSnippetLayer

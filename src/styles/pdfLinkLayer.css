@@ -1,0 +1,55 @@
+/* ============================================================================
+   PDF link layer.
+
+   pdf.js draws a page's LOOK to the canvas, but a link in a PDF is an
+   ANNOTATION — a rectangle plus an address — that never touches the canvas.
+   This layer puts a transparent <a> over every link rectangle so links click,
+   hover and right-click like links in a browser's own PDF reader.
+
+   Two properties are load-bearing:
+   - the layer itself takes NO pointer events, only its link rectangles do, so
+     text selection on the text layer underneath keeps working everywhere a
+     link is not;
+   - the layer stacks ABOVE the text layer (z-index 2 vs 1), so where a link
+     and text overlap the click reaches the link instead of starting a
+     selection.
+
+   Link boxes are positioned in percent of the page box, so a zoom that resizes
+   the page resizes the links with it and no re-render is needed.
+   ========================================================================== */
+
+.pdf-link-layer {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 0;
+  overflow: clip;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.pdf-link-layer a {
+  position: absolute;
+  pointer-events: auto;
+  cursor: pointer;
+  border-radius: 2px;
+  background: transparent;
+}
+
+/* A faint wash on hover, the way a browser's PDF reader marks the link under
+   the cursor, without covering the text the rest of the time. */
+.pdf-link-layer a:hover {
+  background: color-mix(in srgb, #3b82f6 18%, transparent);
+}
+
+.pdf-link-layer a:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: -1px;
+}
+
+/* Snippet mode draws a crop rectangle by dragging over the page; a live link
+   under the drag start would swallow it, so links go quiet while the tool is
+   armed on this page. */
+.pdf-link-layer[data-snippet-on='true'] a {
+  pointer-events: none;
+}
