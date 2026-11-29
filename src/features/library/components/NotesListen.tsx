@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronsDown, ChevronsUp, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2 } from 'lucide-react';
+import { ChevronsDown, ChevronsUp, Crosshair, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2 } from 'lucide-react';
 import { notesToSpeech } from './notesSpeech';
 import { chunksFromDom } from './notesDomChunks';
 
@@ -13,8 +13,10 @@ import { chunksFromDom } from './notesDomChunks';
  * quality varies, and a device with no voices installed simply shows no button.
  *
  * While it reads, the sentence being spoken is highlighted in the note itself
- * and scrolled into view, and the controls move by sentence or by paragraph, so
- * a note can be followed and re-heard without hunting for the place.
+ * and kept in view, and the controls move by sentence or by paragraph, so a
+ * note can be followed and re-heard without hunting for the place. The view
+ * follows only while the reader leaves it alone: scroll the note yourself to
+ * look at a figure and it stays where you put it until you press Follow.
  *
  * Two engine quirks shape the implementation:
  *
@@ -142,6 +144,33 @@ const isAndroid = (): boolean =>
  */
 const readers = new Set<() => void>();
 
+/**
+ * The box the note actually scrolls in.
+ *
+ * A note never scrolls the page: it scrolls inside its own card (in the Library
+ * the body sits in a `max-h-[68vh] overflow-y-auto` box, in split view in the
+ * pane body). Measuring against `window` and calling `scrollIntoView` scrolled
+ * whichever ancestors happened to be scrollable, so following a sentence could
+ * drag the whole page and jump by a whole paragraph. The reader's own box is
+ * the only thing Listen may move.
+ */
+function scrollContainerOf(el: HTMLElement | null): HTMLElement | null {
+  let node: HTMLElement | null = el;
+  while (node) {
+    const style = window.getComputedStyle(node);
+    if (/(auto|scroll|overlay)/.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) {
+      return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/** Share of the reading box kept clear at its top and bottom edges. */
+const EDGE_PAD_RATIO = 0.08;
+/** Share of the box kept in view below a sentence that had fallen off the bottom. */
+const LEAD_ROOM_RATIO = 0.18;
+
 /** Do two ranges overlap at all? */
 /** Whether two ranges in the same note overlap, touching counted as overlap. */
 function rangesIntersect(a: Range, b: Range): boolean {
@@ -172,6 +201,14 @@ export const NotesListen: React.FC<{
   const [status, setStatus] = useState<Status>('idle');
   const [index, setIndex] = useState(0);
   const [rate, setRate] = useState<number>(() => readRate());
+  /**
+   * Whether Listen keeps the sentence it is reading in view.
+   *
+   * On by default, and switched off the moment the reader scrolls the note
+   * himself: looking at a figure, or at another part of the note, must not be
+   * undone at the next sentence. The transport then offers Follow to come back.
+   */
+  const [following, setFollowing] = useState(true);
 
   const voice = useEnglishVoice();
 
@@ -334,6 +371,7 @@ export const NotesListen: React.FC<{
     const at = selectionStart();
     indexRef.current = at;
     setIndex(at);
+    setFollowing(true);
     speakFrom(at);
   }, [selectionStart, speakFrom, stop, supported]);
 
@@ -344,6 +382,9 @@ export const NotesListen: React.FC<{
     const at = Math.max(0, Math.min(target, list.length - 1));
     indexRef.current = at;
     setIndex(at);
+    // An explicit jump is the reader asking to be taken there, so following
+    // resumes even if he had scrolled away earlier.
+    setFollowing(true);
     if (statusRef.current === 'playing') {
       runRef.current += 1;
       window.speechSynthesis.cancel();
@@ -433,8 +474,7 @@ export const NotesListen: React.FC<{
   }, []);
 
   /**
-   * Keep the highlight on the sentence being read, and bring it into view when
-   * it has scrolled out of sight.
+   * Keep the highlight on the sentence being read.
    */
   useEffect(() => {
     const registry = highlightRegistry();
@@ -447,17 +487,88 @@ export const NotesListen: React.FC<{
     }
     highlightOwner = instanceToken.current;
     registry.set(HIGHLIGHT_NAME, new HighlightCtor(chunk.range));
-    const rect = chunk.range.getBoundingClientRect();
-    const viewport = window.innerHeight;
-    if (rect.height > 0 && (rect.top < 96 || rect.bottom > viewport - 96)) {
-      const node = chunk.range.startContainer;
-      const el = node.nodeType === Node.ELEMENT_NODE
-        ? (node as Element)
-        : node.parentElement;
-      el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    }
     return () => clearHighlight(instanceToken.current);
   }, [chunks, index, status]);
+
+  /**
+   * Bring the sentence being read into view, gently.
+   *
+   * A sentence already inside the reading band is left exactly where it is, so
+   * the view does not move at the start of every sentence. When the view does
+   * have to move it is by the smallest amount that puts the sentence back in
+   * the band, with a little of the text ahead of it showing — not a jump to the
+   * middle of the box.
+   */
+  const reveal = useCallback((chunk: ListenChunk | undefined) => {
+    const range = chunk?.range;
+    if (!range) return;
+    const rect = range.getBoundingClientRect();
+    if (!rect.height && !rect.width) return;
+
+    // Only the note's own box may move: never the page around it.
+    const scroller = scrollContainerOf(containerRef?.current ?? null);
+    const target = scroller ?? (document.scrollingElement as HTMLElement | null);
+    if (!target) return;
+    const box = scroller
+      ? scroller.getBoundingClientRect()
+      : { top: 0, bottom: window.innerHeight, height: window.innerHeight };
+
+    const pad = box.height * EDGE_PAD_RATIO;
+    const top = box.top + pad;
+    const bottom = box.bottom - pad;
+    if (rect.top >= top && rect.bottom <= bottom) return; // already readable
+
+    const delta = rect.bottom > bottom
+      ? rect.bottom - (bottom - box.height * LEAD_ROOM_RATIO)
+      : rect.top - top;
+
+    const reduceMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollBy({ top: delta, behavior: reduceMotion ? 'auto' : 'smooth' });
+  }, [containerRef]);
+
+  /**
+   * Stop following as soon as the reader takes the scroll over.
+   *
+   * Scroll events Listen caused itself are expected; anything else — a wheel, a
+   * swipe, the scrollbar, Page Down — means the reader is looking somewhere
+   * else, and pulling the view back on the next sentence is exactly the bug.
+   */
+  useEffect(() => {
+    const scroller = scrollContainerOf(containerRef?.current ?? null)
+      ?? (document.scrollingElement as HTMLElement | null);
+    if (!scroller) return;
+    // The reader's own scrolling, taken from the input that causes it: a wheel,
+    // a swipe, a press on the scrollbar, or a scroll key. Listen's own scrolling
+    // fires none of those, so nothing has to be told apart afterwards, and no
+    // window of time can swallow the moment the reader takes over.
+    const handOver = () => setFollowing(false);
+    const onPointerDown = (event: PointerEvent) => {
+      // A press in the scrollbar gutter, not on the note's text.
+      if (event.offsetX >= scroller.clientWidth) handOver();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (/^(PageUp|PageDown|Home|End|ArrowUp|ArrowDown|ArrowLeft|ArrowRight| |Spacebar)$/.test(event.key)) {
+        handOver();
+      }
+    };
+    scroller.addEventListener('wheel', handOver, { passive: true });
+    scroller.addEventListener('touchstart', handOver, { passive: true });
+    scroller.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      scroller.removeEventListener('wheel', handOver);
+      scroller.removeEventListener('touchstart', handOver);
+      scroller.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [containerRef]);
+
+  // Follow the sentence being read, but only while the reader lets it.
+  useEffect(() => {
+    if (status !== 'playing' || !following) return;
+    reveal(chunks[index]);
+  }, [chunks, index, status, following, reveal]);
 
   if (!supported || chunks.length === 0) return null;
 
@@ -529,6 +640,18 @@ export const NotesListen: React.FC<{
             <span className="text-xs text-content-tertiary tabular-nums">
               {spoken} / {chunks.length}
             </span>
+            {/* Only while following is off: the reader scrolled away, and this
+                is how the view is handed back to the voice. */}
+            {!following && (
+              <button
+                type="button"
+                onClick={() => setFollowing(true)}
+                title="Scroll back to the sentence being read and follow it again"
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg border border-accent bg-accent-subtle text-xs font-semibold text-accent-text transition-colors"
+              >
+                <Crosshair className="w-3 h-3" /> Follow
+              </button>
+            )}
           </>
         )}
       </div>

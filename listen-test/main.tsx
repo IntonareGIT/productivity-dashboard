@@ -18,7 +18,7 @@ import { NotesListen } from '../src/features/library/components/NotesListen';
  * voices. The fake is what lets the playing/paused states be screenshotted and
  * clicked through; the component code under test is untouched.
  */
-function installFakeSpeech() {
+function installFakeSpeech(sentenceMs = 2500) {
   const fake: any = {
     speaking: false,
     paused: false,
@@ -39,7 +39,7 @@ function installFakeSpeech() {
       this._timer = window.setTimeout(() => {
         this.speaking = false;
         u.onend?.(new Event('end') as any);
-      }, 2500);
+      }, sentenceMs);
     },
     cancel() {
       window.clearTimeout(this._timer);
@@ -112,9 +112,12 @@ function Harness() {
   // can start from a selection made inside them.
   const mdBodyRef = React.useRef<HTMLDivElement>(null);
   const htmlBodyRef = React.useRef<HTMLDivElement>(null);
+  // `?ms=` shortens the fake sentence, so the scroll checks do not have to wait
+  // seconds per sentence.
+  const sentenceMs = Number(new URLSearchParams(window.location.search).get('ms')) || 2500;
   React.useEffect(() => {
-    if (fake) installFakeSpeech();
-  }, [fake]);
+    if (fake) installFakeSpeech(sentenceMs);
+  }, [fake, sentenceMs]);
 
   /**
    * Selects part of one sentence in the rich-text note, so the "start from
@@ -166,7 +169,7 @@ function Harness() {
           </div>
           <NotesListen text={NOTE} containerRef={mdBodyRef} />
         </div>
-        <div ref={mdBodyRef} className="mt-3 max-h-[68vh] overflow-y-auto">
+        <div ref={mdBodyRef} data-testid="note-box" className="mt-3 max-h-[68vh] overflow-y-auto">
           <MarkdownNotes text={NOTE} />
         </div>
       </Card>
