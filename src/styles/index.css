@@ -1,6 +1,7 @@
 @import './themes.css';
 @import './noteRichMedia.css';
 @import './pdfTextLayer.css';
+@import './pdfLinkLayer.css';
 
 @tailwind base;
 @tailwind components;
