@@ -934,6 +934,9 @@ blockquote{border-left:3px solid #999;margin:.5rem 0;padding:.4rem .8rem}</style
                         html={selectedTopic.contentHtml}
                         hasHtml={topicUsesHtml(selectedTopic)}
                         containerRef={notesBodyRef}
+                        title={selectedTopic.title}
+                        source="Notes"
+                        sessionKey={`topic:${selectedTopic.id}`}
                       />
                     )}
                   </div>
