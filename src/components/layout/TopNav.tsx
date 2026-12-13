@@ -7,6 +7,7 @@ import { AssistantMenu } from './AssistantMenu';
 import { FocusTimerWidget } from './FocusTimerWidget';
 import { QuickCaptureButton } from '../../features/capture/QuickCapture';
 import { ListenPlayer } from './ListenPlayer';
+import { useListenState } from '../../features/library/components/listenEngine';
 import { navItems, type NavTab } from './Sidebar';
 
 interface TopNavProps {
@@ -24,6 +25,9 @@ interface TopNavProps {
 export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpen, onToggleSplit }) => {
   const [now, setNow] = useState(new Date());
   const { colorScheme, toggleColorScheme } = useStatusThemeStore();
+  // The clock steps aside while a note is being read, so the player and the
+  // focus timer both keep the room they need instead of squeezing each other.
+  const listening = useListenState().status !== 'idle';
 
   useEffect(() => {
     if (splitOpen) return;
@@ -32,7 +36,7 @@ export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpe
   }, [splitOpen]);
 
   return (
-    <header className="h-14 shrink-0 sticky top-0 z-30 border-b border-border bg-bg px-3 md:px-6 flex items-center gap-2">
+    <header className="h-14 shrink-0 sticky top-0 z-30 border-b border-border bg-bg px-2 sm:px-3 md:px-6 flex items-center gap-1 sm:gap-2">
       <button onClick={() => onSelectTab('dashboard')} className="flex items-center gap-2 mr-1 md:mr-4 shrink-0" aria-label="Dashboard">
         <span className="w-7 h-7 rounded-md bg-accent text-white font-bold text-sm flex items-center justify-center">P</span>
         <span className="hidden sm:inline font-semibold text-sm text-content-primary">Productivity</span>
@@ -68,12 +72,16 @@ export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpe
           the split view closed. Renders nothing while nothing is being read. */}
       <ListenPlayer />
 
-      {!splitOpen && (
+      {!splitOpen && !listening && (
         <span className="hidden xl:inline text-xs text-content-secondary whitespace-nowrap mr-1">
           {format(now, 'EEE, MMM d')} <span className="font-mono">{format(now, 'HH:mm')}</span>
         </span>
       )}
-      <div className="hidden md:block"><FocusTimerWidget isCollapsed={false} /></div>
+      {/* The running timer keeps its own width in the row (shrink-0), so the
+          player beside it is the only thing that gives way. It used to be a
+          block that shrank with its content overflowing, which is what let the
+          player's text run into the countdown. */}
+      <div className="shrink-0"><FocusTimerWidget isCollapsed={false} /></div>
       <AssistantMenu />
       <QuickCaptureButton />
       <button
