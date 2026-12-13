@@ -39,7 +39,15 @@ export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpe
       </button>
 
       {!splitOpen ? (
-        <nav className="hidden md:flex items-center gap-0.5 min-w-0" aria-label="Main">
+        <nav
+        // `overflow-hidden` is load-bearing: when the bar is tight (a running
+        // focus timer plus the Listen player) this row is squeezed below its
+        // content, and without clipping its icons spilled out to the right and
+        // showed through the player's translucent background as ghosts over the
+        // note title.
+        className="hidden md:flex items-center gap-0.5 min-w-0 overflow-hidden"
+        aria-label="Main"
+      >
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
