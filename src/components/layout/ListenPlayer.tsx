@@ -27,7 +27,7 @@ export const ListenPlayer: React.FC = () => {
       data-testid="listen-player"
       role="group"
       aria-label="Listening"
-      className="flex items-center gap-1 min-w-[86px] shrink rounded-lg border border-accent/60 bg-accent-subtle pl-1 pr-0.5 py-0.5"
+      className="flex items-center gap-1 min-w-[56px] shrink rounded-lg border border-accent/60 bg-accent-subtle pl-1 pr-0.5 py-0.5"
     >
       <button
         type="button"
@@ -43,7 +43,7 @@ export const ListenPlayer: React.FC = () => {
           truncates with an ellipsis so the timer and the tools beside it keep
           the space they need instead of being pushed into. */}
       <span className="flex items-center gap-1 min-w-0">
-        <Volume2 className="hidden sm:block w-3 h-3 shrink-0 text-accent-text" aria-hidden="true" />
+        <Volume2 className="hidden 2xl:block w-3 h-3 shrink-0 text-accent-text" aria-hidden="true" />
         <span
           data-testid="listen-player-title"
           className="truncate text-[11px] font-semibold text-accent-text"
@@ -52,7 +52,9 @@ export const ListenPlayer: React.FC = () => {
         </span>
       </span>
 
-      <span className="hidden lg:inline shrink-0 px-1 text-[10px] tabular-nums text-content-tertiary">
+      {/* The counter is the first thing to go: it is the least of what the bar
+          carries, and dropping it buys the note's title real characters. */}
+      <span className="hidden 2xl:inline shrink-0 px-1 text-[10px] tabular-nums text-content-tertiary">
         {Math.min(index + 1, total)}/{total}
       </span>
 
