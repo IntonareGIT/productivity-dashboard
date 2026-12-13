@@ -1,5 +1,4 @@
 import React, { useEffect } from 'react';
-import { Pause, Play } from 'lucide-react';
 import { usePomodoroStore } from '../../stores/usePomodoroStore';
 import { PomodoroDots } from './PomodoroDots';
 
@@ -65,10 +64,11 @@ export const FocusTimerWidget: React.FC<FocusTimerWidgetProps> = ({
 
   return (
     <div
+      data-testid="focus-timer-widget"
       className={`flex items-center justify-center rounded-xl border border-border p-2 transition-colors duration-200 ${
         isCollapsed
           ? 'flex-col gap-2 min-h-[140px]'
-          : 'flex-row gap-3 px-3 py-2.5'
+          : 'flex-row gap-1 sm:gap-3 px-1.5 sm:px-3 py-1.5 sm:py-2.5'
       }`}
     >
       {cycleComplete && (
@@ -81,17 +81,23 @@ export const FocusTimerWidget: React.FC<FocusTimerWidgetProps> = ({
       )}
       {!cycleComplete && (
         <>
-          <span
-            className={`font-mono font-bold text-content-primary ${
-              isCollapsed ? 'text-xs' : 'text-2xl sm:text-3xl'
+          {/* The countdown IS the start/pause control: one target instead of a
+              number plus a button, which is what leaves room in the top bar for
+              the Listen player beside it. */}
+          <button
+            onClick={isRunning ? pauseTimer : startTimer}
+            aria-label={isRunning ? 'Pause timer' : 'Start timer'}
+            title={isRunning ? 'Pause the focus timer' : 'Start the focus timer'}
+            className={`font-mono font-bold text-content-primary whitespace-nowrap rounded-lg px-1 py-0.5 hover:bg-bg-elevated transition-colors ${
+              isCollapsed ? 'text-xs' : 'text-sm sm:text-2xl lg:text-3xl'
             }`}
             style={{ color: token }}
           >
             {formatSeconds(timeLeft)}
-          </span>
+          </button>
           {!isCollapsed && (
             <span
-              className={`text-xs font-semibold text-content-secondary`}
+              className="hidden md:inline whitespace-nowrap text-xs font-semibold text-content-secondary"
               style={{ color: token }}
             >
               {currentPhase === 'focus'
@@ -104,7 +110,7 @@ export const FocusTimerWidget: React.FC<FocusTimerWidgetProps> = ({
               completed={completedFocusCycles}
               total={totalBlocks}
               isCurrentActive={isCurrentActive}
-              className="ml-auto"
+              className="hidden md:flex ml-auto"
             />
           )}
           {isCollapsed && (
@@ -115,20 +121,6 @@ export const FocusTimerWidget: React.FC<FocusTimerWidgetProps> = ({
               className="w-[120px] mt-1"
             />
           )}
-          <button
-            onClick={isRunning ? pauseTimer : startTimer}
-            aria-label={isRunning ? 'Pause timer' : 'Start timer'}
-            className={`rounded-lg p-2 transition-colors ${
-              isCollapsed ? 'w-8 h-8' : 'w-10 h-10'
-            } text-content-primary hover:bg-bg-elevated`}
-            style={{ color: token }}
-          >
-            {cycleComplete ? null : isRunning ? (
-              <Pause className={`w-5 h-5 ${isCollapsed ? 'w-4 h-4' : ''}`} aria-hidden="true" />
-            ) : (
-              <Play className={`w-5 h-5 ${isCollapsed ? 'w-4 h-4' : ''}`} aria-hidden="true" />
-            )}
-          </button>
         </>
       )}
     </div>
