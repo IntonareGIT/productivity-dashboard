@@ -120,14 +120,14 @@ const timerStarted = await page.evaluate(async () => {
 check('the Focus timer is running', timerStarted === true);
 
 const player = page.locator('[data-testid="listen-player"]');
-const timerWidget = page.locator('[data-testid="focus-timer-widget"]');
-const title = page.locator('[data-testid="listen-player-title"]');
+const clock = page.locator('[data-testid="topbar-clock"]');
 
 /** The numbers the layout questions are actually about. */
 const measure = () => page.evaluate(() => {
   const p = document.querySelector('[data-testid="listen-player"]');
   const t = document.querySelector('[data-testid="focus-timer-widget"]');
   const h = document.querySelector('header');
+  const c = document.querySelector('[data-testid="topbar-clock"]');
   const title = document.querySelector('[data-testid="listen-player-title"]');
   const r = (el) => (el ? el.getBoundingClientRect() : null);
   const pb = r(p);
@@ -144,6 +144,32 @@ const measure = () => page.evaluate(() => {
       overflow: getComputedStyle(title).textOverflow,
     },
     sentenceLine: !!document.querySelector('[data-testid="listen-player-sentence"]'),
+    clock: c && c.getBoundingClientRect().width > 0
+      ? { visible: true, text: c.textContent.trim(), left: c.getBoundingClientRect().left, right: c.getBoundingClientRect().right }
+      : { visible: false, text: '', left: null, right: null },
+    // How much of the title is actually readable, counted rather than guessed:
+    // the longest prefix that fits the box without overflowing.
+    titleChars: (() => {
+      if (!title) return 0;
+      const full = title.textContent || '';
+      const fits = (n) => {
+        const probe = document.createElement('span');
+        probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap;';
+        const cs = getComputedStyle(title);
+        probe.style.font = cs.font;
+        probe.style.letterSpacing = cs.letterSpacing;
+        probe.textContent = full.slice(0, n);
+        document.body.appendChild(probe);
+        const w = probe.getBoundingClientRect().width;
+        probe.remove();
+        return w <= title.clientWidth;
+      };
+      let best = 0;
+      for (let n = 1; n <= full.length; n += 1) {
+        if (fits(n)) best = n; else break;
+      }
+      return best;
+    })(),
     viewport: window.innerWidth,
   };
 });
@@ -156,10 +182,20 @@ for (const [label, width, height] of [['desktop', 1280, 800], ['phone', 390, 844
 
   check(`${label}: the player is visible`, Boolean(m.player));
   check(`${label}: the Focus timer is visible beside it`, Boolean(m.timer));
+  // The clock keeps its own rule from before this change: shown from 1280 up,
+  // hidden under that (it was always `hidden xl:inline`).
+  check(`${label}: the clock follows its own rule (${width >= 1280 ? 'shown' : 'hidden below 1280'})`,
+    m.clock.visible === (width >= 1280), m.clock.visible ? m.clock.text : 'hidden');
   check(`${label}: the two do not overlap`, gap !== null && gap >= 0,
     gap === null ? 'missing box' : `gap ${Math.round(gap)}px`);
   check(`${label}: the player sits inside the bar`, Boolean(m.player) && m.player.left >= 0 && m.player.right <= m.viewport,
     m.player ? `${Math.round(m.player.left)}..${Math.round(m.player.right)} of ${m.viewport}` : '');
+  if (m.clock.visible) {
+    const clockGap = m.player ? m.clock.left - m.player.right : null;
+    check(`${label}: the player does not overlap the clock`, clockGap !== null && clockGap >= 0,
+      clockGap === null ? 'missing box' : `gap ${Math.round(clockGap)}px`);
+  }
+  console.log(`      (${label}: ${m.titleChars} characters of the title fit at ${width}px)`);
   check(`${label}: the timer sits inside the bar`, Boolean(m.timer) && m.timer.right <= m.viewport,
     m.timer ? `right ${Math.round(m.timer.right)} of ${m.viewport}` : '');
   check(`${label}: nothing spills out of the bar`, m.header.scrollWidth <= m.header.clientWidth + 1,
