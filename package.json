@@ -12,6 +12,7 @@
     "verify:listen": "node scripts/verify-notes-speech.mjs",
     "verify:listenscroll": "node scripts/verify-listen-autoscroll-browser.mjs",
     "verify:listenpersist": "node scripts/verify-listen-persistence-browser.mjs",
+    "verify:instinctcard": "node scripts/verify-from-instinct-collapse-browser.mjs",
     "verify:editor": "node scripts/verify-note-editor-browser.mjs",
     "verify:notetitle": "node scripts/verify-note-title-follow.mjs",
     "verify:resize": "node scripts/verify-image-resize-browser.mjs",
