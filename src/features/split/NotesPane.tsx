@@ -108,6 +108,9 @@ export const NotesPane: React.FC<NotesPaneProps> = ({ topicId }) => {
           html={topic.contentHtml}
           hasHtml={topicUsesHtml(topic)}
           containerRef={notesBodyRef}
+          title={topic.title}
+          source="Notes"
+          sessionKey={`topic:${topic.id}`}
         />
       </div>
       <div className="flex-1 min-h-0 overflow-auto px-3 py-3">

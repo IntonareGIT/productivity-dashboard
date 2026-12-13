@@ -6,6 +6,7 @@ import { ProfileMenu } from './ProfileMenu';
 import { AssistantMenu } from './AssistantMenu';
 import { FocusTimerWidget } from './FocusTimerWidget';
 import { QuickCaptureButton } from '../../features/capture/QuickCapture';
+import { ListenPlayer } from './ListenPlayer';
 import { navItems, type NavTab } from './Sidebar';
 
 interface TopNavProps {
@@ -61,6 +62,11 @@ export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpe
       )}
 
       <div className="flex-1" />
+
+      {/* Reading a note does not depend on the view that started it, so its
+          controls live here, where they are always reachable — including with
+          the split view closed. Renders nothing while nothing is being read. */}
+      <ListenPlayer />
 
       {!splitOpen && (
         <span className="hidden xl:inline text-xs text-content-secondary whitespace-nowrap mr-1">
