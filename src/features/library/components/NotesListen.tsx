@@ -1,7 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronsDown, ChevronsUp, Crosshair, Pause, Play, RotateCcw, SkipBack, SkipForward, Square, Volume2 } from 'lucide-react';
 import { notesToSpeech } from './notesSpeech';
 import { chunksFromDom } from './notesDomChunks';
+import {
+  LISTEN_RATES, isSupported, seek as seekVoice, setRate as setVoiceRate, startSession,
+  stop as stopVoice, stopIfOwnedBy, toggle as toggleVoice, useListenState,
+} from './listenEngine';
 
 /**
  * Read a note aloud with the voice the device already has.
@@ -12,27 +16,20 @@ import { chunksFromDom } from './notesDomChunks';
  * Google's network voices in Chrome, Microsoft's natural voices in Edge — so
  * quality varies, and a device with no voices installed simply shows no button.
  *
+ * This component is the TRANSPORT beside a note: it decides what to say and
+ * where each sentence sits, then hands the queue to `listenEngine`, which owns
+ * the voice. That split is what lets reading survive this control going away —
+ * close the split view, switch tab, and the note keeps being read, with the
+ * small player in the top bar taking over the controls.
+ *
  * While it reads, the sentence being spoken is highlighted in the note itself
  * and kept in view, and the controls move by sentence or by paragraph, so a
  * note can be followed and re-heard without hunting for the place. The view
  * follows only while the reader leaves it alone: scroll the note yourself to
  * look at a figure and it stays where you put it until you press Follow.
- *
- * Two engine quirks shape the implementation:
- *
- *  - Desktop Chrome cuts a long utterance off after about fifteen seconds with
- *    Google's network voices, silently. Speaking one sentence at a time is the
- *    robust fix, and it is also what makes the highlight and the jumps exact.
- *  - Android's `pause()` is unreliable, so pausing there stops the queue and
- *    remembers the sentence to resume from.
  */
 
 type Status = 'idle' | 'playing' | 'paused';
-
-/** Reading speeds, slow to fast. 1 is the engine's natural pace. */
-const RATES = [0.75, 1, 1.25, 1.5, 2] as const;
-
-const RATE_KEY = 'notes-listen-rate';
 
 /** Name of the highlight in the CSS Custom Highlight registry. */
 const HIGHLIGHT_NAME = 'notes-listen';
@@ -62,87 +59,24 @@ interface ListenChunk {
   range?: Range | null;
 }
 
-function readRate(): number {
-  try {
-    const stored = Number(window.localStorage.getItem(RATE_KEY));
-    return RATES.includes(stored as (typeof RATES)[number]) ? stored : 1;
-  } catch {
-    return 1;
-  }
-}
-
-function storeRate(rate: number): void {
-  try {
-    window.localStorage.setItem(RATE_KEY, String(rate));
-  } catch {
-    // Private mode or a full quota: the speed just is not remembered.
-  }
-}
-
 /**
- * Voice names that read notes well, best first.
+ * A stable identity for a note, so the same note open in two places is ONE
+ * reading session, and a view can tell whether the voice is reading its note.
  *
- * Chosen by name because the API exposes nothing better: a voice has a name, a
- * language and a local/online flag, and no quality score. These are the good
- * defaults shipped by each platform, and any English voice is a fine fallback.
+ * Built from the caller's `sessionKey` when it has one (the topic id). The
+ * fallback uses the title rather than the text on purpose: editing a note must
+ * not look like a different note, or the edit would leave the old reading
+ * running.
  */
-const VOICE_PREFERENCE = [
-  /google us english/i,
-  /microsoft (aria|jenny|ava|emma|andrew|guy|sonia).*natural/i,
-  /samantha/i,
-  /^alex$/i,
-  /^daniel$/i,
-  /google uk english/i,
-];
-
-function pickEnglishVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | null {
-  const english = voices.filter((v) => /^en([-_]|$)/i.test(v.lang));
-  if (!english.length) return null;
-  for (const pattern of VOICE_PREFERENCE) {
-    const hit = english.find((v) => pattern.test(v.name));
-    if (hit) return hit;
+function noteKey(parts: { title?: string; source?: string }): string {
+  const seed = `${parts.source ?? ''}\u0000${parts.title ?? ''}`;
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
   }
-  // Prefer a voice that works offline, so reading does not depend on a network.
-  return english.find((v) => v.localService) ?? english[0];
+  return `note:${(hash >>> 0).toString(36)}`;
 }
-
-/** The voice list arrives late in Chrome; this keeps listening for it. */
-function useEnglishVoice(): SpeechSynthesisVoice | null {
-  const [voice, setVoice] = useState<SpeechSynthesisVoice | null>(null);
-
-  useEffect(() => {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const synth = window.speechSynthesis;
-    const load = () => {
-      const picked = pickEnglishVoice(synth.getVoices());
-      if (picked) setVoice((current) => (current?.voiceURI === picked.voiceURI ? current : picked));
-    };
-    load();
-    if (typeof synth.addEventListener === 'function') synth.addEventListener('voiceschanged', load);
-    else synth.onvoiceschanged = load;
-    // Chrome can fill the list after `voiceschanged` has already been missed.
-    const retry = window.setTimeout(load, 1500);
-    return () => {
-      if (typeof synth.removeEventListener === 'function') synth.removeEventListener('voiceschanged', load);
-      else synth.onvoiceschanged = null;
-      window.clearTimeout(retry);
-    };
-  }, []);
-
-  return voice;
-}
-
-const isAndroid = (): boolean =>
-  typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent);
-
-/**
- * Every mounted Listen control's stop function.
- *
- * The Library and the split pane can both be mounted, and a note can be open in
- * more than one place; two voices reading over each other is never what anyone
- * pressed. Starting one note stops every other.
- */
-const readers = new Set<() => void>();
 
 /**
  * The box the note actually scrolls in.
@@ -171,7 +105,6 @@ const EDGE_PAD_RATIO = 0.08;
 /** Share of the box kept in view below a sentence that had fallen off the bottom. */
 const LEAD_ROOM_RATIO = 0.18;
 
-/** Do two ranges overlap at all? */
 /** Whether two ranges in the same note overlap, touching counted as overlap. */
 function rangesIntersect(a: Range, b: Range): boolean {
   return a.isPointInRange(b.startContainer, b.startOffset)
@@ -196,11 +129,15 @@ export const NotesListen: React.FC<{
   /** The rendered note, so the sentence being read can be highlighted in it. */
   containerRef?: React.RefObject<HTMLElement | null>;
   className?: string;
-}> = ({ text = '', html, hasHtml = false, containerRef, className = '' }) => {
+  /** What the top-bar player calls this note. */
+  title?: string;
+  /** Where the note lives, e.g. "Notes". */
+  source?: string;
+  /** Stable identity of the note (its topic id), when the caller has one. */
+  sessionKey?: string;
+}> = ({ text = '', html, hasHtml = false, containerRef, className = '', title, source, sessionKey }) => {
+  /** Sentences with their place in the rendered note, for highlight and jumps. */
   const [chunks, setChunks] = useState<ListenChunk[]>([]);
-  const [status, setStatus] = useState<Status>('idle');
-  const [index, setIndex] = useState(0);
-  const [rate, setRate] = useState<number>(() => readRate());
   /**
    * Whether Listen keeps the sentence it is reading in view.
    *
@@ -210,24 +147,20 @@ export const NotesListen: React.FC<{
    */
   const [following, setFollowing] = useState(true);
 
-  const voice = useEnglishVoice();
+  /** The one voice, shared with the top-bar player and every other view. */
+  const session = useListenState();
+  const key = useMemo(
+    () => sessionKey ?? noteKey({ title, source }),
+    [sessionKey, title, source],
+  );
+  /** Whether THIS note is the one being read (another note may be). */
+  const mine = session.status !== 'idle' && session.key === key;
+  const status: Status = mine ? session.status : 'idle';
+  const index = mine ? session.index : 0;
+  const total = mine ? session.chunks.length : chunks.length;
+  const rate = session.rate;
 
-  // Every handler reads through refs: an utterance started seconds ago must see
-  // the CURRENT speed and voice, and a cancelled run must never resume itself.
-  const chunksRef = useRef<ListenChunk[]>(chunks);
-  const indexRef = useRef(0);
-  const rateRef = useRef(rate);
-  const voiceRef = useRef(voice);
-  const statusRef = useRef<Status>('idle');
-  /** Bumped on every stop/restart; stale callbacks compare against it. */
-  const runRef = useRef(0);
-
-  chunksRef.current = chunks;
-  rateRef.current = rate;
-  voiceRef.current = voice;
-  statusRef.current = status;
-
-  const supported = typeof window !== 'undefined' && 'speechSynthesis' in window;
+  const supported = typeof window !== 'undefined' && isSupported();
 
   /**
    * Build the sentences from the note as it is RENDERED, so each one can be
@@ -243,82 +176,25 @@ export const NotesListen: React.FC<{
       : notesToSpeech({ text, html, hasHtml }).map((chunk) => ({ ...chunk })));
   }, [text, html, hasHtml, containerRef]);
 
-  const finish = useCallback(() => {
-    runRef.current += 1;
-    indexRef.current = 0;
-    setIndex(0);
-    setStatus('idle');
-  }, []);
-
-  /** Speak sentence `at`, then the next one, until the note runs out. */
-  const speakFrom = useCallback((at: number) => {
-    if (!supported) return;
-    const synth = window.speechSynthesis;
-    const list = chunksRef.current;
-    if (at >= list.length) {
-      finish();
+  /**
+   * A different note (or an edit to this one) invalidates the queue.
+   *
+   * Not on mount, though: a pane opening beside a note that is already reading
+   * must not silence it. The first computed signature is therefore recorded and
+   * the second one only acts if it differs.
+   */
+  const signature = useMemo(() => chunks.map((chunk) => chunk.text).join('\u0000'), [chunks]);
+  const lastSignature = useRef<string | null>(null);
+  useEffect(() => {
+    if (lastSignature.current === null || lastSignature.current === '') {
+      lastSignature.current = signature;
       return;
     }
+    if (lastSignature.current === signature) return;
+    lastSignature.current = signature;
+    stopIfOwnedBy(key);
+  }, [signature, key]);
 
-    const chunk = list[at];
-    const utterance = new SpeechSynthesisUtterance(chunk.text);
-    utterance.rate = rateRef.current;
-    utterance.pitch = 1;
-    // A voice object can go stale (the engine restarts, or the OS drops the
-    // voice after sleep) and assigning one then throws. Falling back to the
-    // language keeps the note readable instead of ending the read at sentence 1.
-    try {
-      if (voiceRef.current) {
-        utterance.voice = voiceRef.current;
-        utterance.lang = voiceRef.current.lang;
-      } else {
-        utterance.lang = 'en-US';
-      }
-    } catch {
-      utterance.lang = 'en-US';
-    }
-
-    const run = runRef.current;
-    const advance = () => {
-      if (run !== runRef.current) return; // a newer run owns the queue
-      indexRef.current = at + 1;
-      setIndex(at + 1);
-      // A cue tells the listener to look at the screen, so leave a moment to do
-      // it before the next sentence starts.
-      const wait = chunk.pauseAfter ?? 0;
-      if (wait > 0) {
-        window.setTimeout(() => {
-          if (run === runRef.current) speakFrom(at + 1);
-        }, wait);
-      } else {
-        speakFrom(at + 1);
-      }
-    };
-    utterance.onend = advance;
-    utterance.onerror = (event) => {
-      if (run !== runRef.current) return;
-      // 'interrupted'/'canceled' are our own stop/restart, not a failure.
-      if (event.error === 'interrupted' || event.error === 'canceled') return;
-      advance();
-    };
-
-    setStatus('playing');
-    synth.speak(utterance);
-  }, [finish, supported]);
-
-  const stop = useCallback(() => {
-    if (!supported) return;
-    runRef.current += 1;
-    window.speechSynthesis.cancel();
-    indexRef.current = 0;
-    setIndex(0);
-    setStatus('idle');
-  }, [supported]);
-
-  /**
-   * Where to begin: the sentence containing the text Omar has selected, if he
-   * has selected any inside this note, otherwise the top.
-   */
   /**
    * The last selection made inside this note.
    *
@@ -356,90 +232,45 @@ export const NotesListen: React.FC<{
         ? remembered
         : null;
     if (!root || !selected) return 0;
-    const found = chunksRef.current.findIndex((chunk) => chunk.range && rangesIntersect(chunk.range, selected));
+    const found = chunks.findIndex((chunk) => chunk.range && rangesIntersect(chunk.range, selected));
     // One shot: after starting from a selection, a later Listen starts at the top.
     rememberedSelection.current = null;
     return found >= 0 ? found : 0;
-  }, [containerRef]);
+  }, [chunks, containerRef]);
 
   const start = useCallback(() => {
-    if (!supported || chunksRef.current.length === 0) return;
-    // Silence any other note that is reading, then start this one.
-    readers.forEach((other) => { if (other !== stop) other(); });
-    window.speechSynthesis.cancel();
-    runRef.current += 1;
-    const at = selectionStart();
-    indexRef.current = at;
-    setIndex(at);
+    if (!supported || chunks.length === 0) return;
     setFollowing(true);
-    speakFrom(at);
-  }, [selectionStart, speakFrom, stop, supported]);
+    // Handing the queue to the engine, not to this component, is what lets the
+    // voice carry on after this control unmounts.
+    startSession({
+      key,
+      title: title ?? '',
+      source: source ?? '',
+      chunks,
+      at: selectionStart(),
+    });
+  }, [chunks, key, selectionStart, source, supported, title]);
 
   /** Move the reading position, and the voice with it if it is running. */
   const seek = useCallback((target: number) => {
-    const list = chunksRef.current;
-    if (!list.length) return;
-    const at = Math.max(0, Math.min(target, list.length - 1));
-    indexRef.current = at;
-    setIndex(at);
+    if (!total) return;
     // An explicit jump is the reader asking to be taken there, so following
     // resumes even if he had scrolled away earlier.
     setFollowing(true);
-    if (statusRef.current === 'playing') {
-      runRef.current += 1;
-      window.speechSynthesis.cancel();
-      speakFrom(at);
-    }
-  }, [speakFrom]);
-
-  const togglePause = useCallback(() => {
-    if (!supported) return;
-    const synth = window.speechSynthesis;
-    if (statusRef.current === 'playing') {
-      if (isAndroid()) {
-        // Android ignores pause() often enough that stopping is the honest move.
-        runRef.current += 1;
-        synth.cancel();
-        setStatus('paused');
-      } else {
-        synth.pause();
-        setStatus('paused');
-      }
-      return;
-    }
-    if (statusRef.current === 'paused') {
-      if (isAndroid()) {
-        setStatus('playing');
-        speakFrom(indexRef.current);
-      } else {
-        synth.resume();
-        setStatus('playing');
-      }
-    }
-  }, [speakFrom, supported]);
-
-  const changeRate = useCallback((next: number) => {
-    setRate(next);
-    storeRate(next);
-    // A running utterance keeps the speed it started with, so restart the
-    // current sentence at the new pace instead of waiting for the next one.
-    if (statusRef.current === 'playing') {
-      runRef.current += 1;
-      window.speechSynthesis.cancel();
-      speakFrom(indexRef.current);
-    }
-  }, [speakFrom]);
+    seekVoice(target);
+  }, [total]);
 
   const jumpParagraph = useCallback((direction: 1 | -1) => {
-    const list = chunksRef.current;
-    const current = list[indexRef.current]?.block ?? 0;
+    const list = chunks;
+    const current = list[index]?.block ?? 0;
     if (direction === 1) {
-      const next = list.findIndex((chunk, i) => i > indexRef.current && (chunk.block ?? 0) > current);
+      const next = list.findIndex((chunk, i) => i > index && (chunk.block ?? 0) > current);
       seek(next >= 0 ? next : list.length - 1);
       return;
     }
     let target = -1;
-    for (let i = indexRef.current - 1; i >= 0; i -= 1) {
+    for (let i = index - 1; i >= 0; i -= 1) {
       if ((list[i].block ?? 0) < current) { target = i; break; }
     }
     if (target < 0) {
@@ -450,26 +281,13 @@ export const NotesListen: React.FC<{
     const block = list[target].block;
     while (target > 0 && (list[target - 1].block ?? 0) === block) target -= 1;
     seek(target);
-  }, [seek]);
+  }, [chunks, index, seek]);
 
-  // A different note (or an edit to this one) invalidates the queue. Not on
-  // mount, though: a pane opening beside a note that is already reading must not
-  // silence it.
-  const startedOnce = useRef(false);
-  useEffect(() => {
-    if (!startedOnce.current) {
-      startedOnce.current = true;
-      return;
-    }
-    stop();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chunks]);
-
-  // Leaving the page, or the pane closing, must not leave a voice talking.
+  // Leaving this view must not stop the voice — that is the whole point of the
+  // engine living outside it. Only the highlight this instance painted is
+  // cleared, because its ranges are about to become detached.
   const instanceToken = useRef({});
   useEffect(() => () => {
-    runRef.current += 1;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) window.speechSynthesis.cancel();
     clearHighlight(instanceToken.current);
   }, []);
 
@@ -480,13 +298,16 @@ export const NotesListen: React.FC<{
     const registry = highlightRegistry();
     if (!registry) return;
     const chunk = status === 'idle' ? null : chunks[index];
+    const range = chunk?.range;
     const HighlightCtor = (window as unknown as { Highlight?: new (r: Range) => unknown }).Highlight;
-    if (!chunk?.range || !HighlightCtor) {
+    // A range from a copy of the note that has since unmounted is detached and
+    // cannot be highlighted; the top-bar player carries the read instead.
+    if (!range || !range.startContainer.isConnected || !HighlightCtor) {
       clearHighlight(instanceToken.current);
       return;
     }
     highlightOwner = instanceToken.current;
-    registry.set(HIGHLIGHT_NAME, new HighlightCtor(chunk.range));
+    registry.set(HIGHLIGHT_NAME, new HighlightCtor(range));
     return () => clearHighlight(instanceToken.current);
   }, [chunks, index, status]);
 
@@ -501,7 +322,7 @@ export const NotesListen: React.FC<{
    */
   const reveal = useCallback((chunk: ListenChunk | undefined) => {
     const range = chunk?.range;
-    if (!range) return;
+    if (!range || !range.startContainer.isConnected) return;
     const rect = range.getBoundingClientRect();
     if (!rect.height && !rect.width) return;
 
@@ -575,13 +396,13 @@ export const NotesListen: React.FC<{
   const active = status !== 'idle';
   // Show the sentence being read, not the number finished: the first one is
   // playing from the moment Listen is pressed.
-  const spoken = Math.min(index + 1, chunks.length);
-  const percent = chunks.length ? Math.round((index / chunks.length) * 100) : 0;
+  const spoken = Math.min(index + 1, total || 1);
+  const percent = total ? Math.round((index / total) * 100) : 0;
 
   const navButton = 'flex items-center justify-center w-8 h-8 rounded-lg border border-border text-content-secondary hover:text-content-primary hover:border-border-strong transition-colors';
 
   return (
-    <div className={className}>
+    <div className={className} data-testid="notes-listen">
       <div className="flex flex-wrap items-center gap-1.5">
         {!active ? (
           <button
@@ -596,7 +417,7 @@ export const NotesListen: React.FC<{
           <>
             <button
               type="button"
-              onClick={togglePause}
+              onClick={toggleVoice}
               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-accent bg-accent-subtle text-xs font-semibold text-accent-text transition-colors"
             >
               {status === 'playing' ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -605,10 +426,10 @@ export const NotesListen: React.FC<{
             <button type="button" onClick={() => seek(0)} title="Start from the beginning" aria-label="Start from the beginning" className={navButton}>
               <RotateCcw className="w-3.5 h-3.5" />
             </button>
-            <button type="button" onClick={() => seek(indexRef.current - 1)} title="Previous sentence" aria-label="Previous sentence" className={navButton}>
+            <button type="button" onClick={() => seek(index - 1)} title="Previous sentence" aria-label="Previous sentence" className={navButton}>
               <SkipBack className="w-3.5 h-3.5" />
             </button>
-            <button type="button" onClick={() => seek(indexRef.current + 1)} title="Next sentence" aria-label="Next sentence" className={navButton}>
+            <button type="button" onClick={() => seek(index + 1)} title="Next sentence" aria-label="Next sentence" className={navButton}>
               <SkipForward className="w-3.5 h-3.5" />
             </button>
             <button type="button" onClick={() => jumpParagraph(-1)} title="Previous paragraph" aria-label="Previous paragraph" className={navButton}>
@@ -619,7 +440,7 @@ export const NotesListen: React.FC<{
             </button>
             <button
               type="button"
-              onClick={stop}
+              onClick={stopVoice}
               aria-label="Stop reading"
               className="flex items-center justify-center w-8 h-8 rounded-lg border border-border text-content-secondary hover:text-content-primary hover:border-border-strong transition-colors"
             >
@@ -627,18 +448,18 @@ export const NotesListen: React.FC<{
             </button>
             <select
               value={rate}
-              onChange={(e) => changeRate(Number(e.target.value))}
+              onChange={(e) => setVoiceRate(Number(e.target.value))}
               aria-label="Reading speed"
               className="text-xs bg-bg-elevated border border-border rounded-lg px-2 py-1.5 text-content-primary outline-none focus:border-accent"
             >
-              {RATES.map((option) => (
+              {LISTEN_RATES.map((option) => (
                 <option key={option} value={option}>{option}×</option>
               ))}
             </select>
             {/* Not aria-live: a screen reader announcing "2 / 17" after every
                 sentence would talk over the note it is already reading. */}
             <span className="text-xs text-content-tertiary tabular-nums">
-              {spoken} / {chunks.length}
+              {spoken} / {total}
             </span>
             {/* Only while following is off: the reader scrolled away, and this
                 is how the view is handed back to the voice. */}
