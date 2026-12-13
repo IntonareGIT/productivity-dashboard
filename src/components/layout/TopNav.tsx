@@ -7,7 +7,6 @@ import { AssistantMenu } from './AssistantMenu';
 import { FocusTimerWidget } from './FocusTimerWidget';
 import { QuickCaptureButton } from '../../features/capture/QuickCapture';
 import { ListenPlayer } from './ListenPlayer';
-import { useListenState } from '../../features/library/components/listenEngine';
 import { navItems, type NavTab } from './Sidebar';
 
 interface TopNavProps {
@@ -25,9 +24,6 @@ interface TopNavProps {
 export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpen, onToggleSplit }) => {
   const [now, setNow] = useState(new Date());
   const { colorScheme, toggleColorScheme } = useStatusThemeStore();
-  // The clock steps aside while a note is being read, so the player and the
-  // focus timer both keep the room they need instead of squeezing each other.
-  const listening = useListenState().status !== 'idle';
 
   useEffect(() => {
     if (splitOpen) return;
@@ -72,15 +68,16 @@ export const TopNav: React.FC<TopNavProps> = ({ activeTab, onSelectTab, splitOpe
           the split view closed. Renders nothing while nothing is being read. */}
       <ListenPlayer />
 
-      {!splitOpen && !listening && (
-        <span className="hidden xl:inline text-xs text-content-secondary whitespace-nowrap mr-1">
+      {!splitOpen && (
+        <span data-testid="topbar-clock" className="hidden xl:inline text-xs text-content-secondary whitespace-nowrap mr-1">
           {format(now, 'EEE, MMM d')} <span className="font-mono">{format(now, 'HH:mm')}</span>
         </span>
       )}
       {/* The running timer keeps its own width in the row (shrink-0), so the
           player beside it is the only thing that gives way. It used to be a
           block that shrank with its content overflowing, which is what let the
-          player's text run into the countdown. */}
+          player's text run into the countdown. The clock keeps its place too:
+          only the player may shrink. */}
       <div className="shrink-0"><FocusTimerWidget isCollapsed={false} /></div>
       <AssistantMenu />
       <QuickCaptureButton />
