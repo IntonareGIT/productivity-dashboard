@@ -1,0 +1,371 @@
+/**
+ * /api/abu — guarded server-side access to Omar's synced dashboard data.
+ *
+ * Why this exists: Dexie Cloud sign-in is email OTP and the access token
+ * lives in the browser's IndexedDB, so an external assistant (Abu) cannot
+ * keep a signed-in session between runs. This route is the one narrow door:
+ * it holds no data itself, it proxies to Dexie Cloud's REST API acting on
+ * Omar's behalf via a scoped service account.
+ *
+ * Security model, in order:
+ *  1. Every request must carry `Authorization: Bearer <ABU_API_KEY>`.
+ *     The key lives only in Vercel env vars (here) and Abu's secure vault.
+ *     Comparison is constant-time; a missing env var fails CLOSED.
+ *  2. `ABU_API_ENABLED=false` is a kill switch that disables the route
+ *     without a deploy. Unsetting ABU_API_KEY does the same.
+ *  3. The Dexie client secret never leaves this function. It belongs to a
+ *     service account scoped ACCESS_DB + IMPERSONATE only (no GLOBAL_*,
+ *     MANAGE_DB or DELETE_DB), and is used solely to mint a 1-hour token
+ *     whose claims name Omar, then call Dexie's /my/<table> endpoints.
+ *  4. Only an allowlist of tables is reachable. AI provider rows, chat
+ *     history, app settings and UI state are NOT, by design.
+ *  5. Deletes need an explicit `x-abu-confirm-delete: true` header.
+ *  6. Audit logs record table/op/id only — never bodies, never secrets.
+ *
+ * Operations (all require the bearer key):
+ *   GET    /api/abu?table=assessments[&subjectId=...]  list, equality filters
+ *   GET    /api/abu?table=assessments&id=<id>          one row
+ *   POST   /api/abu?table=todos        { ...row } or [ { ...row }, ... ]
+ *          Upsert with server-side merge: Dexie REST POST replaces the whole
+ *          object, so each row is GET-merged first and a partial edit can
+ *          never wipe fields it did not mention. Rows must carry their `id`.
+ *   DELETE /api/abu?table=todos&id=<id>   + x-abu-confirm-delete: true
+ *
+ * Env vars (names only; values live in Vercel, never in git):
+ *   ABU_API_KEY, DEXIE_CLIENT_ID, DEXIE_CLIENT_SECRET,
+ *   DEXIE_USER_ID, DEXIE_USER_EMAIL,
+ *   optional ABU_API_ENABLED, DEXIE_DB_URL (defaults to the app database).
+ *
+ * Rollback: delete this file, or unset ABU_API_KEY (fails closed instantly),
+ * and revoke the Dexie service account. No schema or data migration involved.
+ */
+import { timingSafeEqual } from 'crypto';
+import {
+  DEXIE_CLOUD_URL,
+  json,
+  readBearer,
+  type ApiRequest,
+  type ApiResponse,
+} from './_dexie.js';
+
+/** Tables Abu may reach. Everything else is 403, including aiProviders,
+ *  chatSessions, chatMessages, appSettings and uiState. */
+const ALLOWED_TABLES = new Set([
+  'subjects',
+  'topics',
+  'resources',
+  'resourceGroups',
+  'assessments',
+  'calendarEvents',
+  'weeklySchedules',
+  'shiftOverrides',
+  'todos',
+  'instinctUpdates',
+  'quickCaptures',
+  'notes',
+]);
+
+type Row = Record<string, unknown>;
+
+function fail(res: ApiResponse, status: number, error: string, message: string): void {
+  json(res, status, { error, message });
+}
+
+/** Constant-time bearer check. Fails closed when no key is configured. */
+function keyMatches(provided: string | null): boolean {
+  const expected = (process.env.ABU_API_KEY ?? '').trim();
+  if (!expected || !provided) return false;
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  // timingSafeEqual throws on length mismatch; compare against itself so the
+  // timing does not reveal the expected length either.
+  if (a.length !== b.length) {
+    timingSafeEqual(b, b);
+    return false;
+  }
+  return timingSafeEqual(a, b);
+}
+
+function isEnabled(): boolean {
+  const flag = (process.env.ABU_API_ENABLED ?? '').trim().toLowerCase();
+  return flag !== 'false' && flag !== '0' && flag !== 'off';
+}
+
+interface DexieConfig {
+  dbUrl: string;
+  clientId: string;
+  clientSecret: string;
+  userId: string;
+  userEmail: string;
+}
+
+function dexieConfig(): DexieConfig | null {
+  const clientId = (process.env.DEXIE_CLIENT_ID ?? '').trim();
+  const clientSecret = (process.env.DEXIE_CLIENT_SECRET ?? '').trim();
+  const userId = (process.env.DEXIE_USER_ID ?? '').trim();
+  const userEmail = (process.env.DEXIE_USER_EMAIL ?? '').trim();
+  if (!clientId || !clientSecret || !userId || !userEmail) return null;
+  const dbUrl = (process.env.DEXIE_DB_URL ?? '').trim().replace(/\/+$/, '') || DEXIE_CLOUD_URL;
+  return { dbUrl, clientId, clientSecret, userId, userEmail };
+}
+
+/** In-memory token cache; survives warm invocations, never persisted. */
+let cachedToken: { token: string; expiresAtMs: number } | null = null;
+
+/**
+ * Mint (or reuse) a Dexie Cloud token on Omar's behalf via the documented
+ * client_credentials flow. The service account needs IMPERSONATE to supply
+ * claims and ACCESS_DB to use /my/<table>; the token itself only asks for
+ * ACCESS_DB. Returns null on any failure — callers answer 502, and no
+ * upstream error detail (which could echo credentials) reaches the client.
+ */
+async function dexieToken(cfg: DexieConfig): Promise<string | null> {
+  if (cachedToken && cachedToken.expiresAtMs - Date.now() > 60_000) {
+    return cachedToken.token;
+  }
+  try {
+    const res = await fetch(`${cfg.dbUrl}/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        grant_type: 'client_credentials',
+        scopes: ['ACCESS_DB'],
+        client_id: cfg.clientId,
+        client_secret: cfg.clientSecret,
+        claims: { sub: cfg.userId, email: cfg.userEmail },
+      }),
+    });
+    if (res.status !== 200) return null;
+    const body = (await res.json()) as {
+      accessToken?: unknown;
+      accessTokenExpiration?: unknown;
+    };
+    if (typeof body.accessToken !== 'string' || !body.accessToken) return null;
+    // Expiration is documented as a number; tolerate seconds or milliseconds.
+    let expiresAtMs = Date.now() + 55 * 60_000;
+    if (typeof body.accessTokenExpiration === 'number' && body.accessTokenExpiration > 0) {
+      expiresAtMs =
+        body.accessTokenExpiration < 1e12
+          ? body.accessTokenExpiration * 1000
+          : body.accessTokenExpiration;
+    }
+    cachedToken = { token: body.accessToken, expiresAtMs };
+    return cachedToken.token;
+  } catch {
+    return null;
+  }
+}
+
+async function dexieFetch(
+  cfg: DexieConfig,
+  token: string,
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ status: number; data: unknown }> {
+  const res = await fetch(`${cfg.dbUrl}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+  let data: unknown = null;
+  const text = await res.text().catch(() => '');
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+  return { status: res.status, data };
+}
+
+/** Resource rows can carry file bytes; Abu only ever sees metadata. */
+function stripBlobs(table: string, data: unknown): unknown {
+  if (table !== 'resources') return data;
+  const strip = (row: unknown): unknown => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+    const copy: Row = { ...(row as Row) };
+    delete copy.blob;
+    return copy;
+  };
+  return Array.isArray(data) ? data.map(strip) : strip(data);
+}
+
+function audit(op: string, table: string, id: string | null, status: number): void {
+  // Table/op/id only. Never bodies, never the key, never the Dexie token.
+  console.info(JSON.stringify({ abu_api: true, op, table, id, status }));
+}
+
+function parseBody(req: ApiRequest): unknown {
+  let body: unknown = req.body;
+  if (typeof body === 'string') {
+    try {
+      body = JSON.parse(body);
+    } catch {
+      return null;
+    }
+  }
+  return body ?? null;
+}
+
+export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (!isEnabled()) {
+    fail(res, 503, 'disabled', 'The Abu API route is disabled.');
+    return;
+  }
+  if (!(process.env.ABU_API_KEY ?? '').trim()) {
+    fail(res, 503, 'not_configured', 'The Abu API route is not configured.');
+    return;
+  }
+  if (!keyMatches(readBearer(req))) {
+    fail(res, 401, 'unauthorized', 'A valid Abu API key is required.');
+    return;
+  }
+
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const table = url.searchParams.get('table') ?? '';
+  const id = url.searchParams.get('id');
+  if (!table) {
+    fail(res, 400, 'bad_request', 'A "table" query parameter is required.');
+    return;
+  }
+  if (!ALLOWED_TABLES.has(table)) {
+    audit(req.method ?? '?', table, id, 403);
+    fail(res, 403, 'forbidden_table', `Table "${table}" is not available through this route.`);
+    return;
+  }
+
+  const cfg = dexieConfig();
+  if (!cfg) {
+    fail(res, 503, 'not_configured', 'Dexie service access is not configured.');
+    return;
+  }
+  const token = await dexieToken(cfg);
+  if (!token) {
+    audit(req.method ?? '?', table, id, 502);
+    fail(res, 502, 'dexie_unavailable', 'Could not obtain a Dexie Cloud token.');
+    return;
+  }
+
+  const tablePath = `/my/${encodeURIComponent(table)}`;
+  try {
+    if (req.method === 'GET') {
+      if (id) {
+        const { status, data } = await dexieFetch(
+          cfg, token, 'GET', `${tablePath}/${encodeURIComponent(id)}`,
+        );
+        audit('get', table, id, status);
+        if (status === 404) return fail(res, 404, 'not_found', 'No such row.');
+        if (status !== 200) return fail(res, 502, 'dexie_error', 'Dexie Cloud read failed.');
+        return json(res, 200, { table, row: stripBlobs(table, data) });
+      }
+      // Remaining query params are equality filters, forwarded as-is after a
+      // shape check so nothing exotic reaches Dexie.
+      const filters = new URLSearchParams();
+      for (const [key, value] of url.searchParams) {
+        if (key === 'table' || key === 'id') continue;
+        if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(key)) {
+          return fail(res, 400, 'bad_request', `Invalid filter name "${key}".`);
+        }
+        filters.set(key, value);
+      }
+      const qs = filters.toString();
+      const { status, data } = await dexieFetch(
+        cfg, token, 'GET', qs ? `${tablePath}?${qs}` : tablePath,
+      );
+      audit('list', table, null, status);
+      if (status !== 200) return fail(res, 502, 'dexie_error', 'Dexie Cloud read failed.');
+      const rows = Array.isArray(data) ? data : [];
+      return json(res, 200, { table, count: rows.length, rows: stripBlobs(table, rows) });
+    }
+
+    if (req.method === 'POST') {
+      const parsed = parseBody(req);
+      const incoming: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+      if (
+        incoming.length === 0 ||
+        incoming.some(
+          (row) =>
+            !row ||
+            typeof row !== 'object' ||
+            Array.isArray(row) ||
+            typeof (row as Row).id !== 'string' ||
+            !(row as Row).id,
+        )
+      ) {
+        return fail(
+          res, 400, 'bad_request',
+          'POST needs a row object (or array of them), each with a string "id".',
+        );
+      }
+      // GET-merge first: Dexie POST replaces the whole object, so start from
+      // the stored row and overlay only what the caller sent. realmId/owner
+      // always come from the stored row when there is one.
+      const merged: Row[] = [];
+      for (const raw of incoming as Row[]) {
+        const rowId = raw.id as string;
+        const existing = await dexieFetch(
+          cfg, token, 'GET', `${tablePath}/${encodeURIComponent(rowId)}`,
+        );
+        if (existing.status === 200 && existing.data && typeof existing.data === 'object') {
+          const stored = existing.data as Row;
+          merged.push({
+            ...stored,
+            ...raw,
+            id: rowId,
+            ...(stored.realmId !== undefined ? { realmId: stored.realmId } : {}),
+            ...(stored.owner !== undefined ? { owner: stored.owner } : {}),
+          });
+        } else if (existing.status === 404) {
+          merged.push({ ...raw, id: rowId });
+        } else {
+          audit('upsert', table, rowId, 502);
+          return fail(res, 502, 'dexie_error', 'Dexie Cloud read-before-write failed.');
+        }
+      }
+      const { status } = await dexieFetch(cfg, token, 'POST', tablePath, merged);
+      audit('upsert', table, merged.map((r) => r.id).join(','), status);
+      if (status < 200 || status >= 300) {
+        return fail(res, 502, 'dexie_error', 'Dexie Cloud write failed.');
+      }
+      return json(res, 200, {
+        ok: true,
+        table,
+        ids: merged.map((r) => r.id),
+        rows: stripBlobs(table, merged),
+      });
+    }
+
+    if (req.method === 'DELETE') {
+      if (!id) return fail(res, 400, 'bad_request', 'An "id" query parameter is required.');
+      const confirm = req.headers?.['x-abu-confirm-delete'];
+      const confirmValue = Array.isArray(confirm) ? confirm[0] : confirm;
+      if (confirmValue !== 'true') {
+        audit('delete', table, id, 400);
+        return fail(
+          res, 400, 'confirm_required',
+          'DELETE needs the x-abu-confirm-delete: true header.',
+        );
+      }
+      const { status } = await dexieFetch(
+        cfg, token, 'DELETE', `${tablePath}/${encodeURIComponent(id)}`,
+      );
+      audit('delete', table, id, status);
+      if (status === 404) return fail(res, 404, 'not_found', 'No such row.');
+      if (status < 200 || status >= 300) {
+        return fail(res, 502, 'dexie_error', 'Dexie Cloud delete failed.');
+      }
+      return json(res, 200, { ok: true, table, id });
+    }
+
+    res.setHeader('Allow', 'GET, POST, DELETE');
+    return fail(res, 405, 'method_not_allowed', 'Use GET, POST or DELETE.');
+  } catch {
+    audit(req.method ?? '?', table, id, 502);
+    return fail(res, 502, 'dexie_error', 'Dexie Cloud request failed.');
+  }
+}
