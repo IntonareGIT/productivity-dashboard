@@ -126,6 +126,48 @@ sitting at 0 bytes.
 `AllowedOrigins: ["*"]` is fine here — the presigned URL itself is the
 authentication, so CORS does not widen access.
 
+## 2d. Abu API route (optional, assistant data access)
+
+`/api/abu` lets Omar's assistant read and edit synced dashboard data
+server-side, without an email-OTP sign-in per run. It is guarded by a secret
+key, only reaches an allowlist of tables (subjects, topics, resources,
+resourceGroups, assessments, calendarEvents, weeklySchedules, shiftOverrides,
+todos, instinctUpdates, quickCaptures, notes — never aiProviders, chat
+history, app settings or UI state), and talks to Dexie Cloud with a scoped
+service account (`ACCESS_DB` + `IMPERSONATE` only). Deletes additionally need
+an `x-abu-confirm-delete: true` header. With no env vars set the route fails
+closed (503), so deploying it changes nothing until it is configured.
+
+Set these on the Vercel project (Dashboard → Settings → Environment
+Variables), Production and Preview:
+
+| Variable              | Required | Purpose                                                     |
+| --------------------- | -------- | ----------------------------------------------------------- |
+| `ABU_API_KEY`         | yes      | Bearer key Abu presents; generate a long random value       |
+| `DEXIE_CLIENT_ID`     | yes      | Scoped Dexie service-account client ID                      |
+| `DEXIE_CLIENT_SECRET` | yes      | Scoped Dexie service-account secret (server-only)           |
+| `DEXIE_USER_ID`       | yes      | Omar's Dexie Cloud user ID (`sub` claim)                    |
+| `DEXIE_USER_EMAIL`    | yes      | Omar's Dexie Cloud account email                            |
+| `ABU_API_ENABLED`     | no       | Kill switch: set to `false` to disable the route instantly  |
+| `DEXIE_DB_URL`        | no       | Override the Dexie database URL (defaults to the app's)     |
+
+Create the service account with the Dexie Cloud CLI (values go straight into
+Vercel env vars, never into chat or git):
+
+```bash
+npx dexie-cloud authorize <label-email> --service-account --scopes ACCESS_DB,IMPERSONATE
+```
+
+Verify a deployment read-only (never writes):
+
+```bash
+ABU_API_URL=https://<deployment> ABU_API_KEY=<key> node scripts/verify-abu-api.mjs
+```
+
+Rollback: unset `ABU_API_KEY` (route fails closed immediately) or delete
+`api/abu.ts`, and revoke the service account with
+`npx dexie-cloud revoke <client-id>`. No schema or data migration is involved.
+
 ## 3. Install on a phone ("Add to Home Screen")
 
 1. Visit the deployed HTTPS URL in the phone browser
