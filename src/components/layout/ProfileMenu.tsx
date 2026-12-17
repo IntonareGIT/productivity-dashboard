@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Settings as SettingsIcon, UserRound } from 'lucide-react';
 import { useStatusThemeStore } from '../../stores/useStatusThemeStore';
 import { useCloudAccount } from '../../features/settings/components/useCloudAccount';
@@ -44,6 +45,9 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNavigate }) => {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  // Desktop dropdown anchor, measured from the avatar when the menu opens.
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null);
 
   const { state } = useCloudAccount();
   const {
@@ -59,7 +63,8 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNavigate }) => {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+      const t = e.target as Node;
+      if (!wrapRef.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -73,6 +78,22 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNavigate }) => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
     };
+  }, [open]);
+
+  // The menu is portalled to <body>: the top bar's backdrop-blur makes the
+  // header the containing block for fixed descendants, which pinned the
+  // mobile bottom sheet to the header and pushed it mostly off-screen.
+  // On desktop the portalled menu is fixed under the avatar instead of
+  // absolute inside the header, so measure the avatar on open and resize.
+  useEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const r = btnRef.current?.getBoundingClientRect();
+      if (r) setAnchor({ top: r.bottom + 8, right: Math.max(8, window.innerWidth - r.right) });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
   }, [open]);
 
   const go = (tab: NavTab) => {
@@ -108,18 +129,19 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNavigate }) => {
         />
       </button>
 
-      {open && (
+      {open && createPortal(
         <>
           {/* Click-away backdrop; transparent on desktop, dims the sheet on mobile.
-              Kept IN PLACE (not portalled): the menu below is `md:absolute`,
-              anchored to this button, so a portal would detach it. Both layers
-              still take their level from the shared scale. */}
+              Portalled with the menu (see the anchor effect above). Both layers
+              take their level from the shared scale. */}
           <div className={`fixed inset-0 ${Z.nav} md:bg-transparent`} onClick={() => setOpen(false)} aria-hidden="true" />
 
           <div
+            ref={menuRef}
             role="menu"
             aria-label="Account and appearance"
-            className={`fixed inset-x-0 bottom-0 ${Z.popover} max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-border bg-bg-surface p-3 shadow-2xl md:absolute md:inset-auto md:right-0 md:top-full md:mt-2 md:w-80 md:rounded-2xl md:border md:max-h-[80vh]`}
+            style={anchor ? { ['--menu-top' as string]: `${anchor.top}px`, ['--menu-right' as string]: `${anchor.right}px` } : undefined}
+            className={`fixed inset-x-0 bottom-0 ${Z.popover} max-h-[85vh] overflow-y-auto rounded-t-2xl border-t border-border bg-bg-surface p-3 shadow-2xl md:inset-x-auto md:bottom-auto md:top-[var(--menu-top,4rem)] md:right-[var(--menu-right,1rem)] md:w-80 md:max-w-[calc(100vw-1rem)] md:rounded-2xl md:border md:max-h-[80vh]`}
           >
             <div className="md:hidden pb-2">
               <div className="mx-auto h-1 w-10 rounded-full bg-border" />
@@ -222,7 +244,8 @@ export const ProfileMenu: React.FC<ProfileMenuProps> = ({ onNavigate }) => {
               </button>
             </div>
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </div>
   );

@@ -22,6 +22,8 @@ interface LibraryPageProps {
 
 export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) => {
   const [query, setQuery] = useState('');
+  const [filterSubject, setFilterSubject] = useState('all');
+  const [filterType, setFilterType] = useState<'all' | 'topics' | 'files' | 'links' | 'assessments'>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [subjectModal, setSubjectModal] = useState<{ open: boolean; subject: Subject | null }>({ open: false, subject: null });
 
@@ -74,26 +76,35 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) =>
     return map;
   }, [topics]);
 
-  // Global search: topic titles/notes, resource titles, assessment names — grouped by subject.
+  // Global search plus subject/type filters: topic titles/notes, resource
+  // titles, assessment names, grouped by subject. Filters alone (no query)
+  // browse everything of that type in that subject.
+  const filtersActive = filterSubject !== 'all' || filterType !== 'all';
   const searchHits: SubjectHits[] | null = useMemo(() => {
-    if (!trimmedQuery) return null;
+    if (!trimmedQuery && !filtersActive) return null;
     const q = trimmedQuery;
     const out: SubjectHits[] = [];
     for (const s of subjects) {
-      const sMatch = s.name.toLowerCase().includes(q) || (s.description ?? '').toLowerCase().includes(q);
-      const tHits = (topicsBySubject[s.id] ?? []).filter((t) => t.title.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q));
-      const rHits = (resourcesBySubject[s.id] ?? []).filter((r) => r.title.toLowerCase().includes(q) || (r.fileName ?? '').toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
-      const aHits = (assessmentsBySubject[s.id] ?? []).filter((a) => a.name.toLowerCase().includes(q));
+      if (filterSubject !== 'all' && s.id !== filterSubject) continue;
+      const sMatch = q !== '' && (s.name.toLowerCase().includes(q) || (s.description ?? '').toLowerCase().includes(q));
+      const tHits = filterType === 'all' || filterType === 'topics'
+        ? (topicsBySubject[s.id] ?? []).filter((t) => !q || t.title.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q)) : [];
+      const rHits = filterType === 'all' || filterType === 'files' || filterType === 'links'
+        ? (resourcesBySubject[s.id] ?? []).filter((r) =>
+            (filterType === 'all' || (filterType === 'files' ? r.kind === 'file' : r.kind === 'link')) &&
+            (!q || r.title.toLowerCase().includes(q) || (r.fileName ?? '').toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)))) : [];
+      const aHits = filterType === 'all' || filterType === 'assessments'
+        ? (assessmentsBySubject[s.id] ?? []).filter((a) => !q || a.name.toLowerCase().includes(q)) : [];
       if (sMatch || tHits.length > 0 || rHits.length > 0 || aHits.length > 0) out.push({ subject: s, topics: tHits, resources: rHits, assessments: aHits });
     }
     return out;
-  }, [trimmedQuery, subjects, topicsBySubject, resourcesBySubject, assessmentsBySubject]);
+  }, [trimmedQuery, filtersActive, filterSubject, filterType, subjects, topicsBySubject, resourcesBySubject, assessmentsBySubject]);
 
   const matchedSubjects = useMemo(() => {
     const sorted = [...subjects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    if (!trimmedQuery) return sorted;
+    if (!trimmedQuery && !filtersActive) return sorted;
     return (searchHits ?? []).map((h) => h.subject);
-  }, [subjects, trimmedQuery, searchHits]);
+  }, [subjects, trimmedQuery, filtersActive, searchHits]);
 
   const openSubject = (id: string) => { setSelectedId(id); setQuery(''); };
   const handleDeleteSubject = async (id: string) => { await deleteSubjectCascade(id); setSelectedId(null); };
@@ -151,9 +162,26 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) =>
         </div>
       </div>
 
-      {trimmedQuery && searchHits && (
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={filterSubject} onChange={(e) => setFilterSubject(e.target.value)} aria-label="Filter by subject" className="bg-bg-surface border border-border rounded-xl px-3 py-2 text-xs text-content-primary outline-none focus:border-accent max-w-full">
+          <option value="all">All subjects ({subjects.length})</option>
+          {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+        <select value={filterType} onChange={(e) => setFilterType(e.target.value as typeof filterType)} aria-label="Filter by type" className="bg-bg-surface border border-border rounded-xl px-3 py-2 text-xs text-content-primary outline-none focus:border-accent">
+          <option value="all">All types</option>
+          <option value="topics">Topics ({topics.length})</option>
+          <option value="files">Files ({resources.filter((r) => r.kind === 'file').length})</option>
+          <option value="links">Links ({resources.filter((r) => r.kind === 'link').length})</option>
+          <option value="assessments">Assessments ({assessments.length})</option>
+        </select>
+        {filtersActive && (
+          <button onClick={() => { setFilterSubject('all'); setFilterType('all'); }} className="text-xs font-medium text-accent hover:underline">Clear filters</button>
+        )}
+      </div>
+
+      {(trimmedQuery || filtersActive) && searchHits && (
         <div className="rounded-2xl border border-border bg-bg-surface p-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-content-tertiary mb-3">{searchHits.length} matches</h2>
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-content-tertiary mb-3">{searchHits.reduce((n, h) => n + h.topics.length + h.resources.length + h.assessments.length, 0)} matches in {searchHits.length} subjects</h2>
           {searchHits.length === 0 ? (
             <p className="text-sm text-content-tertiary">No matches in topics, notes, resources or assessments.</p>
           ) : (
@@ -168,7 +196,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) =>
                     {hit.topics.slice(0, 3).map((t) => (
                       <p key={t.id} className="text-xs text-content-secondary flex items-center gap-1.5 truncate"><ListChecks className="w-3 h-3 shrink-0 text-accent" /><span className="truncate">{t.title}</span><span className="text-content-tertiary shrink-0">· {STATUS_LABEL[t.status]}</span></p>
                     ))}
-                    {hit.resources.slice(0, 3).map((r) => (
+                    {hit.resources.slice(0, 8).map((r) => (
                       <p key={r.id} className="text-xs text-content-secondary flex items-center gap-1.5 truncate"><FileText className="w-3 h-3 shrink-0" /><span className="truncate">{r.title}</span>{r.topicId && topicById[r.topicId] && <span className="text-content-tertiary shrink-0">· {topicById[r.topicId].title}</span>}</p>
                     ))}
                     {hit.assessments.slice(0, 3).map((a) => (
@@ -185,7 +213,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) =>
       {matchedSubjects.length === 0 ? (
         <div className="py-16 text-center text-content-tertiary">
           <BookMarked className="w-8 h-8 mx-auto mb-2 opacity-50" />
-          <p className="text-sm">{trimmedQuery ? 'No subjects match your search.' : 'No subjects yet.'}</p>
+          <p className="text-sm">{trimmedQuery ? 'No subjects match your search or filters.' : 'No subjects yet.'}</p>
           {!trimmedQuery && (
             <button onClick={() => setSubjectModal({ open: true, subject: null })} className="mt-3 px-4 py-2 min-h-[44px] rounded-xl bg-accent hover:bg-accent-hover text-white text-sm font-semibold">Create your first subject</button>
           )}
