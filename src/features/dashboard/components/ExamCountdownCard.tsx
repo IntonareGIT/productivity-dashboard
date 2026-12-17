@@ -48,7 +48,7 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-2.5">
-          {shown.map((it) => {
+          {shown.map((it, idx) => {
             const urgent = it.daysLeft <= 3;
             const rest = it.unstudied.length - MAX_TOPICS;
             return (
@@ -60,11 +60,11 @@ export const ExamCountdownCard: React.FC<ExamCountdownCardProps> = ({
                 className="text-left rounded-xl border border-border bg-bg-elevated/40 hover:border-accent transition-colors p-3 flex gap-3 items-start"
               >
                 <div
-                  className={`shrink-0 w-14 rounded-lg px-1.5 py-2 text-center ${
+                  className={`shrink-0 rounded-lg px-1.5 text-center ${idx === 0 ? 'w-20 py-3' : 'w-14 py-2'} ${
                     urgent ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' : 'bg-accent-subtle text-accent-text'
                   }`}
                 >
-                  <div className="text-lg font-bold font-mono leading-none">
+                  <div className={`${idx === 0 ? 'text-5xl' : 'text-lg'} font-bold font-mono leading-none`}>
                     {it.daysLeft <= 1 ? (it.daysLeft === 0 ? '0' : '1') : it.daysLeft}
                   </div>
                   <div className="text-[10px] uppercase font-semibold mt-1">

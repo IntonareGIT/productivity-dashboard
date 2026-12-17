@@ -85,7 +85,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate, fill =
   };
 
   // Cards flow into balanced columns (no empty holes under short cards).
-  const item = 'mb-4 break-inside-avoid';
+  const item = 'mb-3 break-inside-avoid';
   const cardList = (
     <>
       {!expanded && (
@@ -93,15 +93,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate, fill =
           <TodayCompact agenda={freeInfo} onExpand={() => setExpanded(true)} />
         </div>
       )}
-      <div className={item}><InstinctUpdatesCard /></div>
-      <div className={item}><TodoCard onNavigateTodos={() => onNavigate('todos')} /></div>
-      <div className={item}><ReviewCard onNavigateLibrary={() => onNavigate('library')} /></div>
       <div className={item}>
         <ExamCountdownCard assessments={assessments} subjects={subjects} topics={topics} onNavigateLibrary={() => onNavigate('library')} />
       </div>
       <div className={item}>
         <FreeHoursCard events={allEvents} overrides={overrides} schedules={schedules} assessments={assessments} subjects={subjects} topics={topics} resources={pendingResources} onNavigateFocus={() => onNavigate('focus')} />
       </div>
+      <div className={item}><TodoCard onNavigateTodos={() => onNavigate('todos')} /></div>
+      <div className={item}><InstinctUpdatesCard /></div>
+      <div className={item}><ReviewCard onNavigateLibrary={() => onNavigate('library')} /></div>
       <div className={item}>
         <UpcomingDeadlinesCard resources={pendingResources} assessments={assessments} subjectName={subjectName} onNavigateLibrary={() => onNavigate('library')} />
       </div>
@@ -130,7 +130,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate, fill =
         onNavigate={onNavigate}
       />
       {expanded && !fill ? (
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-4 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-3 items-start">
           <div className="min-w-0 xl:sticky xl:top-0">
             <button
               onClick={() => setExpanded(false)}
@@ -141,10 +141,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate, fill =
             </button>
             {agenda}
           </div>
-          <div className={`${cols} gap-4`}>{cardList}</div>
+          <div className={`${cols} gap-3`}>{cardList}</div>
         </div>
       ) : (
-        <div className={`${cols} gap-4`}>{cardList}</div>
+        <div className={`${cols} gap-3`}>{cardList}</div>
       )}
     </>
   );
@@ -164,7 +164,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({ onNavigate, fill =
   }
 
   return (
-    <div className="space-y-5 animate-in fade-in duration-200">
+    <div className="space-y-3 animate-in fade-in duration-200">
       {cards}
     </div>
   );
