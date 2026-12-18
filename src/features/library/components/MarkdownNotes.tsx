@@ -226,7 +226,7 @@ const renderNoteHtml = (raw: string): string => {
  * script call the same code.
  */
 function renderMarkdown(text: string): string {
-  if (!text.trim()) return '';
+  if (!text?.trim()) return '';
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const parts: string[] = [];
   let i = 0;

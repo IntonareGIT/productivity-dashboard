@@ -122,7 +122,7 @@ interface BoundaryProps {
   children: React.ReactNode;
   /** Shown above the error, e.g. which viewer failed. */
   label?: string;
-  /** Changing this remounts the subtree — the "Reload viewer" button. */
+  /** Changing this remounts the subtree — the "Reload" button. */
   reloadKey?: number;
   /** Bump to force a fresh mount (incremented by the "Reload viewer" button). */
   onReload?: () => void;
@@ -171,7 +171,7 @@ export class ViewerErrorBoundary extends React.Component<BoundaryProps, Boundary
     return (
       <div className="flex h-full min-h-0 w-full items-center justify-center p-4">
         <div className="max-w-md rounded-lg border border-danger/40 bg-bg-surface p-4 text-center">
-          <p className="text-sm font-semibold text-content-primary">Something went wrong while zooming</p>
+          <p className="text-sm font-semibold text-content-primary">Something went wrong{this.props.label ? ` in ${this.props.label}` : ' while zooming'}</p>
           <p className="mt-1 break-words text-xs text-content-secondary">{error.name}: {error.message}</p>
           {frames.length > 0 && (
             <pre className="mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-all text-left font-mono text-[10px] text-content-tertiary">

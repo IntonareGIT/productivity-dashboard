@@ -88,11 +88,11 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) =>
       if (filterSubject !== 'all' && s.id !== filterSubject) continue;
       const sMatch = q !== '' && (s.name.toLowerCase().includes(q) || (s.description ?? '').toLowerCase().includes(q));
       const tHits = filterType === 'all' || filterType === 'topics'
-        ? (topicsBySubject[s.id] ?? []).filter((t) => !q || t.title.toLowerCase().includes(q) || t.notes.toLowerCase().includes(q)) : [];
+        ? (topicsBySubject[s.id] ?? []).filter((t) => !q || t.title.toLowerCase().includes(q) || (t.notes ?? '').toLowerCase().includes(q)) : [];
       const rHits = filterType === 'all' || filterType === 'files' || filterType === 'links'
         ? (resourcesBySubject[s.id] ?? []).filter((r) =>
             (filterType === 'all' || (filterType === 'files' ? r.kind === 'file' : r.kind === 'link')) &&
-            (!q || r.title.toLowerCase().includes(q) || (r.fileName ?? '').toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)))) : [];
+            (!q || r.title.toLowerCase().includes(q) || (r.fileName ?? '').toLowerCase().includes(q) || (r.tags ?? []).some((t) => t.toLowerCase().includes(q)))) : [];
       const aHits = filterType === 'all' || filterType === 'assessments'
         ? (assessmentsBySubject[s.id] ?? []).filter((a) => !q || a.name.toLowerCase().includes(q)) : [];
       if (sMatch || tHits.length > 0 || rHits.length > 0 || aHits.length > 0) out.push({ subject: s, topics: tHits, resources: rHits, assessments: aHits });
@@ -101,7 +101,7 @@ export const LibraryPage: React.FC<LibraryPageProps> = ({ onSplitWithNotes }) =>
   }, [trimmedQuery, filtersActive, filterSubject, filterType, subjects, topicsBySubject, resourcesBySubject, assessmentsBySubject]);
 
   const matchedSubjects = useMemo(() => {
-    const sorted = [...subjects].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const sorted = [...subjects].sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
     if (!trimmedQuery && !filtersActive) return sorted;
     return (searchHits ?? []).map((h) => h.subject);
   }, [subjects, trimmedQuery, filtersActive, searchHits]);

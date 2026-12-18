@@ -61,7 +61,7 @@ export const FocusPage: React.FC = () => {
     .sort((a, b) => {
       const score = (t: typeof a) =>
         (focusTopicId && t.topicId === focusTopicId ? 0 : focusSubjectId && t.subjectId === focusSubjectId ? 1 : 2);
-      return score(a) - score(b) || a.createdAt.localeCompare(b.createdAt);
+      return score(a) - score(b) || (a.createdAt ?? '').localeCompare(b.createdAt ?? '');
     });
   const selectedSubject = focusSubjectId ? subjects.find((s) => s.id === focusSubjectId) ?? null : null;
   const subjectTopics = focusSubjectId
