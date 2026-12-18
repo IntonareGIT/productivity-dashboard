@@ -30,6 +30,11 @@
  *          object, so each row is GET-merged first and a partial edit can
  *          never wipe fields it did not mention. Rows must carry their `id`.
  *   DELETE /api/abu?table=todos&id=<id>   + x-abu-confirm-delete: true
+ *   GET    /api/abu?file=<resourceId>     short-lived presigned R2 URL for
+ *          one Library file row (5 min). The row is looked up through Dexie
+ *          first; only keys inside Omar's own prefix are signed, so Abu can
+ *          download a PDF directly instead of hunting a Drive copy. The
+ *          signed URL is returned only to the key holder, never logged.
  *
  * Env vars (names only; values live in Vercel, never in git):
  *   ABU_API_KEY, DEXIE_CLIENT_ID, DEXIE_CLIENT_SECRET,
@@ -40,6 +45,8 @@
  * and revoke the Dexie service account. No schema or data migration involved.
  */
 import { timingSafeEqual } from 'crypto';
+import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   DEXIE_CLOUD_URL,
   json,
@@ -212,6 +219,45 @@ function parseBody(req: ApiRequest): unknown {
   return body ?? null;
 }
 
+
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+/** Presigned R2 GET for one Library resource row, or null if unconfigured.
+ *  Reuses the same R2 env vars as /api/download-url (PDF preview). */
+async function signResourceFile(
+  cfg: DexieConfig,
+  row: Row,
+): Promise<{ url: string; expiresIn: number } | null> {
+  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET } = process.env;
+  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET) return null;
+  const rawKey = typeof row.r2Key === 'string' ? row.r2Key.trim().replace(/^\/+/, '') : '';
+  // Only Omar's own prefix, same rule as /api/download-url. The Dexie user id
+  // and email are the same value here; accept either as the prefix.
+  const prefixes = [cfg.userId, cfg.userEmail].filter(Boolean);
+  if (!rawKey || rawKey.includes('..') || !prefixes.some((p) => rawKey.startsWith(`${p}/`))) {
+    return null;
+  }
+  const client = new S3Client({
+    region: 'auto',
+    endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
+  });
+  const fileName = typeof row.fileName === 'string' && row.fileName ? row.fileName : 'download';
+  const url = await getSignedUrl(
+    client,
+    new GetObjectCommand({
+      Bucket: R2_BUCKET,
+      Key: rawKey,
+      ResponseContentDisposition: `attachment; filename="${fileName.replace(/"/g, '')}"`,
+      ...(typeof row.mimeType === 'string' && row.mimeType
+        ? { ResponseContentType: row.mimeType }
+        : {}),
+    }),
+    { expiresIn: 300 },
+  );
+  return { url, expiresIn: 300 };
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!isEnabled()) {
     fail(res, 503, 'disabled', 'The Abu API route is disabled.');
@@ -227,10 +273,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   }
 
   const url = new URL(req.url ?? '/', 'http://localhost');
-  const table = url.searchParams.get('table') ?? '';
+  const fileId = url.searchParams.get('file');
+  const table = fileId ? 'resources' : (url.searchParams.get('table') ?? '');
   const id = url.searchParams.get('id');
   if (!table) {
-    fail(res, 400, 'bad_request', 'A "table" query parameter is required.');
+    fail(res, 400, 'bad_request', 'A "table" or "file" query parameter is required.');
     return;
   }
   if (!ALLOWED_TABLES.has(table)) {
@@ -254,6 +301,42 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
   const tablePath = `/my/${encodeURIComponent(table)}`;
   try {
     if (req.method === 'GET') {
+      if (fileId) {
+        const { status, data } = await dexieFetch(
+          cfg, token, 'GET', `/my/resources/${encodeURIComponent(fileId)}`,
+        );
+        if (status === 404) { audit('file', 'resources', fileId, 404); return fail(res, 404, 'not_found', 'No such resource.'); }
+        if (status !== 200 || !data || typeof data !== 'object') {
+          audit('file', 'resources', fileId, 502);
+          return fail(res, 502, 'dexie_error', 'Dexie Cloud read failed.');
+        }
+        const row = data as Row;
+        const size = typeof row.fileSize === 'number' ? row.fileSize : Number(row.fileSize);
+        if (Number.isFinite(size) && size > MAX_FILE_BYTES) {
+          audit('file', 'resources', fileId, 413);
+          return fail(res, 413, 'too_large', 'File exceeds the 50 MB Abu download limit.');
+        }
+        if (typeof row.r2Key !== 'string' || !row.r2Key) {
+          audit('file', 'resources', fileId, 404);
+          return fail(res, 404, 'no_file', 'That resource has no stored file.');
+        }
+        const signed = await signResourceFile(cfg, row).catch(() => null);
+        if (!signed) {
+          audit('file', 'resources', fileId, 503);
+          return fail(res, 503, 'not_configured', 'R2 storage is not configured or the file is outside your prefix.');
+        }
+        audit('file', 'resources', fileId, 200);
+        return json(res, 200, {
+          ok: true,
+          id: fileId,
+          title: row.title ?? null,
+          fileName: row.fileName ?? null,
+          mimeType: row.mimeType ?? null,
+          fileSize: Number.isFinite(size) ? size : null,
+          url: signed.url,
+          expiresIn: signed.expiresIn,
+        });
+      }
       if (id) {
         const { status, data } = await dexieFetch(
           cfg, token, 'GET', `${tablePath}/${encodeURIComponent(id)}`,
