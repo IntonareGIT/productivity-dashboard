@@ -280,9 +280,9 @@ function ResourceRow({ resource, highlight, copied, confirmDelete, onToggle, onE
             )}
           </div>
 
-          {resource.tags.length > 0 && (
+          {(resource.tags ?? []).length > 0 && (
             <div className="flex flex-wrap gap-1 mt-1.5">
-              {resource.tags.map((tag, i) => (<span key={`${tag}-${i}`} className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent-subtle text-accent-text">{tag}</span>))}
+              {(resource.tags ?? []).map((tag, i) => (<span key={`${tag}-${i}`} className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent-subtle text-accent-text">{tag}</span>))}
             </div>
           )}
 
@@ -544,7 +544,7 @@ blockquote{border-left:3px solid #999;margin:.5rem 0;padding:.4rem .8rem}</style
   }, [topics.length, subject.id, subject.notes]);
 
   const sortedTopics = useMemo(
-    () => [...topics].sort((a, b) => a.order - b.order || a.createdAt.localeCompare(b.createdAt)),
+    () => [...topics].sort((a, b) => a.order - b.order || (a.createdAt ?? '').localeCompare(b.createdAt ?? '')),
     [topics]
   );
   const selectedTopic: Topic | null = useMemo(() => {
@@ -608,7 +608,7 @@ blockquote{border-left:3px solid #999;margin:.5rem 0;padding:.4rem .8rem}</style
     const list = resources.filter((r) => r.topicId === selectedTopic.id || (r.topicId == null && topics.length <= 1));
     const sorted = [...list].sort(compareResources);
     if (!q) return sorted;
-    return sorted.filter((r) => r.title.toLowerCase().includes(q) || (r.urlOrPath ?? '').toLowerCase().includes(q) || (r.fileName ?? '').toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q)));
+    return sorted.filter((r) => r.title.toLowerCase().includes(q) || (r.urlOrPath ?? '').toLowerCase().includes(q) || (r.fileName ?? '').toLowerCase().includes(q) || (r.tags ?? []).some((t) => t.toLowerCase().includes(q)));
   }, [resources, selectedTopic, filter, topics.length]);
 
   /** Move a resource one place up/down among its siblings (same topic + group). */
@@ -815,7 +815,7 @@ blockquote{border-left:3px solid #999;margin:.5rem 0;padding:.4rem .8rem}</style
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
             {sortedTopics.map((topic, topicIdx) => {
-              const meta = STATUS_META[topic.status];
+              const meta = STATUS_META[topic.status] ?? STATUS_META.not_started;
               const count = resources.filter((r) => r.topicId === topic.id).length;
               const active = selectedTopic?.id === topic.id;
               return (
@@ -851,7 +851,7 @@ blockquote{border-left:3px solid #999;margin:.5rem 0;padding:.4rem .8rem}</style
           title={selectedTopic ? `Notes — ${selectedTopic.title}` : 'Notes'}
           subtitle="Markdown, LaTeX and code supported"
           action={selectedTopic ? (
-            <select value={selectedTopic.status} onChange={(e) => void setTopicStatus(selectedTopic.id, e.target.value as TopicStatus)} className="text-xs bg-bg-elevated border border-border rounded-lg px-2 py-1.5 text-content-primary outline-none focus:border-accent" aria-label="Topic status">
+            <select value={selectedTopic.status ?? 'not_started'} onChange={(e) => void setTopicStatus(selectedTopic.id, e.target.value as TopicStatus)} className="text-xs bg-bg-elevated border border-border rounded-lg px-2 py-1.5 text-content-primary outline-none focus:border-accent" aria-label="Topic status">
               <option value="not_started">Not started</option>
               <option value="studying">Studying</option>
               <option value="confident">Confident</option>

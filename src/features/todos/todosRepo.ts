@@ -61,6 +61,6 @@ export function sortTodos(todos: TodoItem[]): TodoItem[] {
       const d = key(a).localeCompare(key(b));
       if (d !== 0) return d;
     }
-    return b.createdAt.localeCompare(a.createdAt);
+    return (b.createdAt ?? '').localeCompare(a.createdAt ?? '');
   });
 }

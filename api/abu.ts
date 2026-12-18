@@ -483,6 +483,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
       // GET-merge first: Dexie POST replaces the whole object, so start from
       // the stored row and overlay only what the caller sent. realmId/owner
       // always come from the stored row when there is one.
+      // Rows created through this route must carry the fields the UI assumes
+      // exist. Missing topic status/notes and todo createdAt blanked whole
+      // pages (2026-12-18), so fill defaults here instead of trusting callers.
+      const withDefaults = (row: Row): Row => {
+        const now = new Date().toISOString();
+        const out: Row = { ...row };
+        if (typeof out.createdAt !== 'string') out.createdAt = now;
+        if (table === 'topics') {
+          if (typeof out.status !== 'string') out.status = 'not_started';
+          if (typeof out.notes !== 'string') out.notes = '';
+        }
+        if (table === 'resources' && !Array.isArray(out.tags)) out.tags = [];
+        if (table === 'todos' && typeof out.done !== 'boolean') out.done = false;
+        return out;
+      };
       const merged: Row[] = [];
       for (const raw of incoming as Row[]) {
         const rowId = raw.id as string;
@@ -491,15 +506,15 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
         );
         if (existing.status === 200 && existing.data && typeof existing.data === 'object') {
           const stored = existing.data as Row;
-          merged.push({
+          merged.push(withDefaults({
             ...stored,
             ...raw,
             id: rowId,
             ...(stored.realmId !== undefined ? { realmId: stored.realmId } : {}),
             ...(stored.owner !== undefined ? { owner: stored.owner } : {}),
-          });
+          }));
         } else if (existing.status === 404) {
-          merged.push({ ...raw, id: rowId });
+          merged.push(withDefaults({ ...raw, id: rowId }));
         } else {
           audit('upsert', table, rowId, 502);
           return fail(res, 502, 'dexie_error', 'Dexie Cloud read-before-write failed.');

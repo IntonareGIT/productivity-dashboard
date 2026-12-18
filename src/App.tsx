@@ -22,6 +22,7 @@ import { AssistantLauncher } from './features/ai/components/AssistantLauncher';
 import { AssistantPanel } from './features/ai/components/AssistantPanel';
 import { AssistantPage } from './features/ai/components/AssistantPage';
 import { getCloudAccessToken } from './features/ai/cloudAuth';
+import { ViewerErrorBoundary } from './features/library/components/ViewerErrorBoundary';
 import { useAssistantStore } from './stores/useAssistantStore';
 import { useFloatingAiStore } from './stores/useFloatingAiStore';
 import { useFullScreenStore } from './stores/useFullScreenStore';
@@ -330,7 +331,7 @@ export const App: React.FC = () => {
         />
       ) : (
         <>
-          {renderContent()}
+          <ViewerErrorBoundary key={activeTab} label={activeTab}>{renderContent()}</ViewerErrorBoundary>
           <CommandPalette
             open={paletteOpen}
             onClose={() => setPaletteOpen(false)}

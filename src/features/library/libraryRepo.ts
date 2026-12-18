@@ -1069,7 +1069,7 @@ export async function moveResourcesToGroup(resourceIds: string[], groupId: strin
 /** Groups of a subject, in display order. */
 export async function listResourceGroups(subjectId: string): Promise<ResourceGroup[]> {
   const rows = await db.resourceGroups.where('subjectId').equals(subjectId).toArray();
-  return rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt.localeCompare(b.createdAt));
+  return rows.sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
 }
 
 /* ---------------- Assessments ---------------- */
