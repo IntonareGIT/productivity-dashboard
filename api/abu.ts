@@ -35,6 +35,13 @@
  *          first; only keys inside Omar's own prefix are signed, so Abu can
  *          download a PDF directly instead of hunting a Drive copy. The
  *          signed URL is returned only to the key holder, never logged.
+ *   POST   /api/abu?upload=1  { fileName, contentType, fileSize }
+ *          Short-lived presigned R2 PUT URL (5 min) for a server-generated
+ *          key under Omar's own prefix, so Abu can store the actual PDF in
+ *          the Library instead of a Drive link. PDF and image types only,
+ *          max 50 MB, and the signed Content-Length binds the byte count.
+ *          The caller then PUTs the bytes to R2 directly and upserts the
+ *          resource row with the returned key.
  *
  * Env vars (names only; values live in Vercel, never in git):
  *   ABU_API_KEY, DEXIE_CLIENT_ID, DEXIE_CLIENT_SECRET,
@@ -44,8 +51,8 @@
  * Rollback: delete this file, or unset ABU_API_KEY (fails closed instantly),
  * and revoke the Dexie service account. No schema or data migration involved.
  */
-import { timingSafeEqual } from 'crypto';
-import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { randomUUID, timingSafeEqual } from 'crypto';
+import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   DEXIE_CLOUD_URL,
@@ -258,6 +265,50 @@ async function signResourceFile(
   return { url, expiresIn: 300 };
 }
 
+const UPLOAD_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+]);
+
+/** Presigned R2 PUT for a new Library file, or null if unconfigured.
+ *  The key is generated here, never taken from the caller, and always sits
+ *  under Omar's own prefix so /api/download-url and the file download above
+ *  accept it. Content-Length and Content-Type are part of the signature. */
+async function signUpload(
+  cfg: DexieConfig,
+  fileName: string,
+  contentType: string,
+  fileSize: number,
+): Promise<{ url: string; key: string; expiresIn: number } | null> {
+  const { R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET } = process.env;
+  if (!R2_ACCOUNT_ID || !R2_ACCESS_KEY_ID || !R2_SECRET_ACCESS_KEY || !R2_BUCKET) return null;
+  const safeName = fileName
+    .replace(/[\\/]+/g, '-')
+    .replace(/[^\w.\- ]+/g, '')
+    .trim()
+    .slice(0, 120) || 'file';
+  const key = `${cfg.userId}/abu-uploads/${randomUUID()}-${safeName}`;
+  const client = new S3Client({
+    region: 'auto',
+    endpoint: `https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+    credentials: { accessKeyId: R2_ACCESS_KEY_ID, secretAccessKey: R2_SECRET_ACCESS_KEY },
+  });
+  const url = await getSignedUrl(
+    client,
+    new PutObjectCommand({
+      Bucket: R2_BUCKET,
+      Key: key,
+      ContentType: contentType,
+      ContentLength: fileSize,
+    }),
+    { expiresIn: 300 },
+  );
+  return { url, key, expiresIn: 300 };
+}
+
 export default async function handler(req: ApiRequest, res: ApiResponse): Promise<void> {
   if (!isEnabled()) {
     fail(res, 503, 'disabled', 'The Abu API route is disabled.');
@@ -274,10 +325,11 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
 
   const url = new URL(req.url ?? '/', 'http://localhost');
   const fileId = url.searchParams.get('file');
-  const table = fileId ? 'resources' : (url.searchParams.get('table') ?? '');
+  const isUpload = url.searchParams.get('upload') === '1';
+  const table = fileId || isUpload ? 'resources' : (url.searchParams.get('table') ?? '');
   const id = url.searchParams.get('id');
   if (!table) {
-    fail(res, 400, 'bad_request', 'A "table" or "file" query parameter is required.');
+    fail(res, 400, 'bad_request', 'A "table", "file" or "upload" query parameter is required.');
     return;
   }
   if (!ALLOWED_TABLES.has(table)) {
@@ -291,6 +343,49 @@ export default async function handler(req: ApiRequest, res: ApiResponse): Promis
     fail(res, 503, 'not_configured', 'Dexie service access is not configured.');
     return;
   }
+
+  if (isUpload) {
+    if (req.method !== 'POST') {
+      res.setHeader('Allow', 'POST');
+      return fail(res, 405, 'method_not_allowed', 'Upload presign needs POST.');
+    }
+    const parsed = parseBody(req);
+    const body = (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : {}) as Row;
+    const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
+    const contentType = typeof body.contentType === 'string' ? body.contentType.trim().toLowerCase() : '';
+    const fileSize = typeof body.fileSize === 'number' ? body.fileSize : Number(body.fileSize);
+    if (!fileName || fileName.length > 255) {
+      return fail(res, 400, 'bad_request', 'A "fileName" is required.');
+    }
+    if (!UPLOAD_TYPES.has(contentType)) {
+      return fail(res, 400, 'bad_request', 'Only PDF and image uploads are allowed.');
+    }
+    if (!Number.isInteger(fileSize) || fileSize <= 0) {
+      return fail(res, 400, 'bad_request', 'A positive integer "fileSize" is required.');
+    }
+    if (fileSize > MAX_FILE_BYTES) {
+      audit('upload', 'resources', null, 413);
+      return fail(res, 413, 'too_large', 'File exceeds the 50 MB Abu upload limit.');
+    }
+    const signed = await signUpload(cfg, fileName, contentType, fileSize).catch(() => null);
+    if (!signed) {
+      audit('upload', 'resources', null, 503);
+      return fail(res, 503, 'not_configured', 'R2 storage is not configured.');
+    }
+    audit('upload', 'resources', null, 200);
+    return json(res, 200, {
+      ok: true,
+      url: signed.url,
+      key: signed.key,
+      fileName,
+      mimeType: contentType,
+      fileSize,
+      expiresIn: signed.expiresIn,
+    });
+  }
+
   const token = await dexieToken(cfg);
   if (!token) {
     audit(req.method ?? '?', table, id, 502);
