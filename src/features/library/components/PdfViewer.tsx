@@ -649,7 +649,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
         off.height = Math.floor(pageH * geo.viewportScale);
         const ctx = off.getContext('2d');
         if (!ctx) return;
-        const viewport = pdfPage.getViewport({ scale: geo.viewportScale, rotation });
+        // pdf.js getViewport rotation REPLACES the page's inherent /Rotate, it does
+        // not add to it. Passing only the user's rotation (default 0) rendered
+        // scanned pages with /Rotate 270 sideways into a portrait canvas, cropped.
+        // Total rotation = inherent page rotation + user rotation.
+        const viewport = pdfPage.getViewport({ scale: geo.viewportScale, rotation: (pdfPage.rotate + rotation) % 360 });
         const task = pdfPage.render({ canvas: off, canvasContext: ctx, viewport });
         staged.tasks.set(n, task);
         await task.promise;
@@ -1334,7 +1338,11 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
           : { ...prev, [n]: { w: geo.baseW, h: geo.baseH } }
       );
 
-      const viewport = pdfPage.getViewport({ scale: geo.viewportScale, rotation });
+      // pdf.js getViewport rotation REPLACES the page's inherent /Rotate, it does
+        // not add to it. Passing only the user's rotation (default 0) rendered
+        // scanned pages with /Rotate 270 sideways into a portrait canvas, cropped.
+        // Total rotation = inherent page rotation + user rotation.
+        const viewport = pdfPage.getViewport({ scale: geo.viewportScale, rotation: (pdfPage.rotate + rotation) % 360 });
 
       // Record the geometry the text layer must align to. This happens BEFORE
       // the await: the text layer does not care whether the bitmap finished
