@@ -171,8 +171,17 @@ export const PdfLinkLayer: React.FC<{
     } else {
       // `display` intent asks for what a viewer shows; the print-only
       // annotations are none of this layer's business.
-      page
-        .getAnnotations({ intent: 'display' })
+      // pdf.js throws SYNCHRONOUSLY (not a rejected promise) when the page
+      // proxy belongs to a document that has already been destroyed: its
+      // transport is null, so getAnnotations dies reading 'sendWithPromise'
+      // before any .catch can run, and the throw crashes the whole viewer
+      // into the error boundary. That happens when a file is reopened in the
+      // same session and a stale proxy from the previous open is still
+      // mounted while the new document loads. Deferring the call into a
+      // promise turns that throw into a rejection the catch below absorbs;
+      // the fresh proxy replaces this one when the page re-renders.
+      Promise.resolve()
+        .then(() => page.getAnnotations({ intent: 'display' }))
         .then((all) => {
           cacheRef.current.set(page, all);
           place(all);
