@@ -109,6 +109,9 @@ export const ResourceViewer: React.FC<ResourceViewerProps> = ({
   const [imgFailed, setImgFailed] = useState(false);
   // Bumped by the boundary's "Reload viewer" button. A key change remounts the
   // viewer subtree, which is what actually recovers from a crashed canvas.
+  // The PDF key also carries the resource id: switching files in a pane must
+  // remount the viewer, or it keeps page proxies from the previous document
+  // (destroyed on load) and pdf.js throws on them when the file reopens.
   const [imgFailKey, setImgFailKey] = useState(0);
   const [pdfFailKey, setPdfFailKey] = useState(0);
   // A file staged in R2 has no local blob; fetch it on demand and show a
@@ -275,7 +278,7 @@ export const ResourceViewer: React.FC<ResourceViewerProps> = ({
             <Suspense fallback={<PdfLoading />}>
               {srcUrl || resource.blob ? (
                 <PdfViewer
-                  key={`pdf-${pdfFailKey}`}
+                  key={`pdf-${resource.id}-${pdfFailKey}`}
                   blob={srcUrl ? null : resource.blob}
                   url={srcUrl ?? undefined}
                   title={resource.title}

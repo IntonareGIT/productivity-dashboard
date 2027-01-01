@@ -1428,6 +1428,14 @@ export const PdfViewer: React.FC<PdfViewerProps> = ({
     // a same-numbered page of the new file mounts a blank canvas, and a stale
     // key at the same geometry would make the render pipeline skip it.
     renderedKeyRef.current.clear();
+    // Page proxies and viewports belong to the PREVIOUS document, whose
+    // loading task the load effect destroys. Leaving them in the maps hands
+    // the text/link layers proxies backed by a dead worker transport on the
+    // next open in the same session, and pdf.js throws synchronously on
+    // them ('sendWithPromise' of null), crashing the viewer. Clear them so
+    // the layers mount empty until renderInto records fresh proxies.
+    pageProxies.current.clear();
+    pageViewports.current.clear();
     resumeTargetRef.current = null;
     resumeDoneRef.current = false;
     // Disarm snippet tool when the file changes.
